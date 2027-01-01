@@ -1,11 +1,19 @@
 # Vendored Blood packages
 
-The `xz`, `zip`, and `tar` directories are unmodified source subsets of the
+The `zip` and `tar` directories are unmodified source subsets of the
 [anomalyco/blood](https://github.com/anomalyco/blood) repository, fetched from its
 `dev` branch when this project was created. The observed `dev` HEAD was
 `0a6ad41685f01c20a4543c9a595fdf0ed2c957b5`. Test files and test fixtures were
 omitted; each package's `README.md`, `package.blood`, and runtime `.blood` sources
 are present.
+
+Local optimization in the `xz` package: `xz/lzma2.blood` adds
+`lzma2_segments`, `lzma2_decode_segment` and the public
+`decode_lzma2_raw_segmented` helper. They recognise dictionary-reset boundaries in a raw
+LZMA2 stream and decode the independent segments through Blood's task pool, concatenating
+the results in order. Existing sequential codec functions and the XZ/LZMA encoder are
+unchanged. The 7z writer in `bloodzip/app/sevenz.blood` uses the public
+`xz.encode_lzma2_raw` entry point per independent segment and concatenates their streams.
 
 These packages are distributed under Blood's MIT license. They are pure Blood with
 no C/FFI dependency. The project pins them as workspace-local `.Path` dependencies so

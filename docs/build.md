@@ -88,7 +88,7 @@ export BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang
 
 It finishes by invoking `scripts/package-macos-app.sh`, which lipo-merges both architectures,
 writes `Info.plist`, copies the license/readme, and ad-hoc signs the bundle. Both CLI slices passed
-the 37-check suite; both GUI slices produced headless Metal renders (x86-64 through Rosetta 2).
+the 38-check suite; both GUI slices produced headless Metal renders (x86-64 through Rosetta 2).
 
 `scripts/build-macos-services.sh` compiles `integrations/macos/BloodZipServices.m` as a universal
 Objective-C helper, embeds universal BloodZip CLI and GUI binaries, writes `Info.plist` with five
@@ -102,7 +102,7 @@ Objective-C helper, embeds universal BloodZip CLI and GUI binaries, writes `Info
 ./scripts/verify-artifacts.sh
 ```
 
-- `test.sh` runs 37 CLI/end-to-end checks (7z/ZIP/TAR/XZ/gzip, official 7-Zip interop, corruption,
+- `test.sh` runs 38 CLI/end-to-end checks (7z/ZIP/TAR/XZ/gzip, official 7-Zip interop, corruption,
   traversal and symlink safety). Set `BLOODZIP_7ZZ=/path/to/7zz` to choose the official oracle.
 - `test-gui.sh` runs the GUI state-machine operation test (`BLOODZIP_GUI_SELFTEST=1`) and four
   offscreen Metal renders. The operation test creates 7z/ZIP/TAR/XZ/gzip archives, extracts,

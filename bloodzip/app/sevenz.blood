@@ -54,6 +54,61 @@ pub fn Source.dir(name: str, mtime_ns: i64) -> Source {
     Source { name: name.clone(), data: Vec.new<u8>(), is_dir: true, mtime_ns }
 }
 
+@derive(Copy)
+priv struct EncodeRange {
+    start: u64
+    len: u64
+}
+
+priv fn encode_lzma2_range(solid: [u8], range: EncodeRange, opts: xz.LzmaOptions) -> Vec<u8> {
+    let at = range.start
+    let encoded = xz.encode_lzma2_raw(solid[at..at + range.len], opts) catch {
+        _ => return Vec.new<u8>()
+    }
+    encoded
+}
+
+/// Encode the solid stream as independently-decodable LZMA2 segments across the task pool.
+/// Each segment ends with the LZMA2 end marker; [[create]] strips intermediate markers so the
+/// segments become consecutive reset-dictionary chunks of one valid LZMA2 stream (and one 7z
+/// folder). `par_map` preserves range order.
+priv fn encode_lzma2_ranges(solid: [u8], opts: xz.LzmaOptions) -> Vec<Vec<u8>> needs { std.tasks.Tasks } {
+    let width = std.tasks.Tasks.width()
+    let min_segment = 1_048_576u64
+    let fit = if solid.len() > min_segment { solid.len() / min_segment } else { 1u64 }
+    let count = if width < fit { width } else { fit }
+    let count = if count == 0u64 { 1u64 } else { count }
+    let ranges = Vec.new<EncodeRange>()
+    let base = solid.len() / count
+    let extra = solid.len() % count
+    let offset = 0u64
+    for i in 0..count {
+        let len = base + if i < extra { 1u64 } else { 0u64 }
+        ranges.push(EncodeRange { start: offset, len })
+        offset += len
+    }
+    std.tasks.par_map(ranges, |r| encode_lzma2_range(solid, r, opts))
+}
+
+priv fn encode_lzma2(solid: [u8], level: u64) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
+    let opts = xz.preset(level) catch { _ => fail Error.CompressionFailed }
+    let segments = encode_lzma2_ranges(solid, opts)
+    if segments.is_empty() { fail Error.CompressionFailed }
+    let out = Vec.with_capacity_u8(solid.len() / 2u64 + 1024u64)
+    for i in 0..segments.len() {
+        let segment = segments[i]
+        if segment.len() < 2u64 { fail Error.CompressionFailed }
+        let last = segment.len() - 1u64
+        if segment[last] != 0x00u8 { fail Error.CompressionFailed }
+        if i + 1u64 < segments.len() {
+            out.push_bytes(segment[0u64..last])
+        } else {
+            out.push_bytes(segment)
+        }
+    }
+    out
+}
+
 /// One decoded archive member.
 pub struct Entry {
     pub name: str
@@ -209,7 +264,7 @@ priv fn set_bit(mut bits: Vec<u8>, i: u64) {
 }
 
 /// Build a deterministic 7z archive from directory-ordered sources.
-pub fn create(sources: Vec<Source>, level: u64) -> Vec<u8> fails { Error } {
+pub fn create(sources: Vec<Source>, level: u64) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
     if level > 9u64 { fail Error.CompressionFailed }
     if sources.len() > MAX_ENTRIES { fail Error.LimitExceeded }
     for i in 0..sources.len() {
@@ -235,8 +290,7 @@ pub fn create(sources: Vec<Source>, level: u64) -> Vec<u8> fails { Error } {
     if solid.len() > MAX_TOTAL_OUTPUT { fail Error.LimitExceeded }
     let use_lzma2 = level > 0u64 && !solid.is_empty()
     let packed = if use_lzma2 {
-        let opts = xz.preset(level) catch { _ => fail Error.CompressionFailed }
-        xz.encode_lzma2_raw(solid, opts) catch { _ => fail Error.CompressionFailed }
+        encode_lzma2(solid, level)?
     } else {
         solid.view_of().to_vec()
     }
@@ -905,7 +959,7 @@ priv fn bcj_kind(id: [u8]) -> Option<xz.Bcj> {
     .None
 }
 
-priv fn decode_coder(id: [u8], props: [u8], unpack_size: u64, packed: [u8]) -> (Vec<u8>, u64) fails { Error } {
+priv fn decode_coder(id: [u8], props: [u8], unpack_size: u64, packed: [u8]) -> (Vec<u8>, u64) needs { std.tasks.Tasks } fails { Error } {
     if unpack_size > MAX_TOTAL_OUTPUT { fail Error.LimitExceeded }
     if id.len() == 1u64 && id[0] == 0x00u8 {
         if packed.len() != unpack_size { fail Error.BadHeader }
@@ -921,7 +975,7 @@ priv fn decode_coder(id: [u8], props: [u8], unpack_size: u64, packed: [u8]) -> (
             dict_size: dict,
             single_stream: true,
         }
-        let out = xz.decode_lzma2_raw(packed, opts) catch { _ => fail Error.BadHeader }
+        let out = xz.decode_lzma2_raw_segmented(packed, opts) catch { _ => fail Error.BadHeader }
         if out.len() != unpack_size { fail Error.BadHeader }
         return (out, unpack_size)
     }
@@ -977,7 +1031,7 @@ priv fn decode_coder(id: [u8], props: [u8], unpack_size: u64, packed: [u8]) -> (
     fail Error.UnsupportedCoder
 }
 
-priv fn decode_blob(coders: Vec<Coder>, bonds: Vec<Bond>, sizes: Vec<u64>, packed_input: u64, unpack_size: u64, packed: [u8]) -> (Vec<u8>, u64) fails { Error } {
+priv fn decode_blob(coders: Vec<Coder>, bonds: Vec<Bond>, sizes: Vec<u64>, packed_input: u64, unpack_size: u64, packed: [u8]) -> (Vec<u8>, u64) needs { std.tasks.Tasks } fails { Error } {
     if coders.len() == 0u64 || coders.len() != sizes.len() || unpack_size > MAX_TOTAL_OUTPUT {
         fail Error.BadHeader
     }
@@ -1007,7 +1061,7 @@ priv fn decode_blob(coders: Vec<Coder>, bonds: Vec<Bond>, sizes: Vec<u64>, packe
     (final, unpack_size)
 }
 
-priv fn decode_streams(data: [u8], streams: Streams) -> Vec<Vec<u8>> fails { Error } {
+priv fn decode_streams(data: [u8], streams: Streams) -> Vec<Vec<u8>> needs { std.tasks.Tasks } fails { Error } {
     if streams.folders.len() != streams.pack_sizes.len() { fail Error.BadHeader }
     if data.len() < 32u64 || streams.pack_pos > data.len() - 32u64 { fail Error.Truncated }
     let outputs = Vec.new<Vec<u8>>()
@@ -1056,7 +1110,7 @@ priv fn decode_streams(data: [u8], streams: Streams) -> Vec<Vec<u8>> fails { Err
     outputs
 }
 
-priv fn read_plain_header(header: [u8], archive: [u8]) -> Archive fails { Error } {
+priv fn read_plain_header(header: [u8], archive: [u8]) -> Archive needs { std.tasks.Tasks } fails { Error } {
     let (first, p0) = take_byte(header, 0u64)?
     if first != 0x01u8 { fail Error.BadHeader }
     let streams = Streams {
@@ -1155,7 +1209,7 @@ priv fn read_plain_header(header: [u8], archive: [u8]) -> Archive fails { Error 
 }
 
 /// Parse, decode and CRC-check a complete 7z archive.
-pub fn from_bytes(data: [u8]) -> Archive fails { Error } {
+pub fn from_bytes(data: [u8]) -> Archive needs { std.tasks.Tasks } fails { Error } {
     if data.len() > MAX_ARCHIVE_BYTES { fail Error.LimitExceeded }
     if data.len() < 32u64 { fail Error.Truncated }
     for i in 0..6u64 {
@@ -1228,47 +1282,55 @@ test "portable names reject traversal" {
 }
 
 test "solid LZMA2 archive round trips with metadata" {
-    let sources = Vec.new<Source>()
-    sources.push(Source.dir("资料", 1_700_000_000_000_000_000i64))
-    sources.push(Source.file("hello.txt", std.bytes.of_str("hello world\n"), 1_700_000_000_000_000_000i64))
-    sources.push(Source.file("empty.txt", Vec.new<u8>(), 0i64))
-    let body = std.bytes.Bytes.new()
-    for i in 0..50u64 { body.push_str("native blood line $i\n") }
-    sources.push(Source.file("资料/重复.txt", body.into_vec(), 1_700_000_000_000_000_000i64))
-    let bytes = create(sources, 6u64)?
-    let entries = Archive.into_entries(from_bytes(bytes)?)
-    assert entries.len() == 4u64
-    assert entries[0u64].is_dir
-    assert entries[1u64].data.len() == 12u64
-    assert entries[1u64].crc32 == 0xaf083b2du32
-    assert entries[2u64].data.is_empty() && !entries[2u64].is_dir
-    assert entries[3u64].name == "资料/重复.txt"
-    assert entries[3u64].data.len() == 1040u64
+    provide { std.tasks.PoolTasks } {
+        let sources = Vec.new<Source>()
+        sources.push(Source.dir("资料", 1_700_000_000_000_000_000i64))
+        sources.push(Source.file("hello.txt", std.bytes.of_str("hello world\n"), 1_700_000_000_000_000_000i64))
+        sources.push(Source.file("empty.txt", Vec.new<u8>(), 0i64))
+        let body = std.bytes.Bytes.new()
+        for i in 0..50u64 { body.push_str("native blood line $i\n") }
+        sources.push(Source.file("资料/重复.txt", body.into_vec(), 1_700_000_000_000_000_000i64))
+        let bytes = create(sources, 6u64)?
+        let entries = Archive.into_entries(from_bytes(bytes)?)
+        assert entries.len() == 4u64
+        assert entries[0u64].is_dir
+        assert entries[1u64].data.len() == 12u64
+        assert entries[1u64].crc32 == 0xaf083b2du32
+        assert entries[2u64].data.is_empty() && !entries[2u64].is_dir
+        assert entries[3u64].name == "资料/重复.txt"
+        assert entries[3u64].data.len() == 1040u64
+    }
 }
 
 test "copy archive round trips" {
-    let sources = Vec.new<Source>()
-    sources.push(Source.file("a.bin", std.bytes.of_str("uncompressed bytes"), 0i64))
-    let bytes = create(sources, 0u64)?
-    let entries = Archive.into_entries(from_bytes(bytes)?)
-    assert entries.len() == 1u64
-    assert entries[0u64].data.len() == 18u64
+    provide { std.tasks.PoolTasks } {
+        let sources = Vec.new<Source>()
+        sources.push(Source.file("a.bin", std.bytes.of_str("uncompressed bytes"), 0i64))
+        let bytes = create(sources, 0u64)?
+        let entries = Archive.into_entries(from_bytes(bytes)?)
+        assert entries.len() == 1u64
+        assert entries[0u64].data.len() == 18u64
+    }
 }
 
 test "directory-only archive round trips" {
-    let sources = Vec.new<Source>()
-    sources.push(Source.dir("only", 0i64))
-    let bytes = create(sources, 6u64)?
-    let entries = Archive.into_entries(from_bytes(bytes)?)
-    assert entries.len() == 1u64 && entries[0u64].is_dir
+    provide { std.tasks.PoolTasks } {
+        let sources = Vec.new<Source>()
+        sources.push(Source.dir("only", 0i64))
+        let bytes = create(sources, 6u64)?
+        let entries = Archive.into_entries(from_bytes(bytes)?)
+        assert entries.len() == 1u64 && entries[0u64].is_dir
+    }
 }
 
 test "corrupt payload fails CRC" {
-    let sources = Vec.new<Source>()
-    sources.push(Source.file("a.txt", std.bytes.of_str("some data to protect"), 0i64))
-    let bytes = create(sources, 6u64)?
-    let bad = bytes.view_of().to_vec()
-    bad[34u64] = bad[34u64] ^ 0x01u8
-    let failed = try from_bytes(bad)
-    assert failed.is_err()
+    provide { std.tasks.PoolTasks } {
+        let sources = Vec.new<Source>()
+        sources.push(Source.file("a.txt", std.bytes.of_str("some data to protect"), 0i64))
+        let bytes = create(sources, 6u64)?
+        let bad = bytes.view_of().to_vec()
+        bad[34u64] = bad[34u64] ^ 0x01u8
+        let failed = try from_bytes(bad)
+        assert failed.is_err()
+    }
 }

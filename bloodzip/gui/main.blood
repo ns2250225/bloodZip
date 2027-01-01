@@ -1,6 +1,6 @@
 namespace bloodzipgui
 
-priv const VERSION: str = "0.1.0"
+priv const VERSION: str = "0.2.0"
 /// Height of the reserved macOS titlebar strip (native traffic lights span the first 22 pt).
 priv const MAC_TITLEBAR_PT: f32 = 28.0
 priv const FORMAT_NAMES: [str; 5] = ["7z", "zip", "tar", "xz", "gzip"]
@@ -1605,7 +1605,7 @@ priv fn draw_options_dialog(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_about_dialog(s: State, mut v: ui.View<Msg>) {
-    let body = "BloodZip ${VERSION}\n基于 Blood 的原生文件管理器，支持 7z、ZIP、TAR、XZ 和 gzip 压缩包。\n\n7z 容器引擎：Blood（原创实现，未使用 7-Zip C++ 引擎）。\n压缩后端：Blood xz、zip 和 tar 软件包。\n\n支持的 7z 读取编码：Copy、LZMA1、LZMA2、Deflate、Delta 和 BCJ 过滤器（x86、ARM、ARMThumb、ARM64、PPC、IA64、SPARC、RISC-V）。\n写入：LZMA2 或 Copy，单个固实块。\n\n本项目为独立实现；7-Zip 是 Igor Pavlov 的商标。"
+    let body = "BloodZip ${VERSION}\n基于 Blood 的原生文件管理器，支持 7z、ZIP、TAR、XZ 和 gzip 压缩包。\n\n7z 容器引擎：Blood（原创实现，未使用 7-Zip C++ 引擎）。\n压缩后端：Blood xz、zip 和 tar 软件包。\n\n支持的 7z 读取编码：Copy、LZMA1、LZMA2、Deflate、Delta 和 BCJ 过滤器（x86、ARM、ARMThumb、ARM64、PPC、IA64、SPARC、RISC-V）。\n写入：多线程 LZMA2 或 Copy，单个固实块。\n\n本项目为独立实现；7-Zip 是 Igor Pavlov 的商标。"
     draw_text_dialog(s, mut v, "关于 BloodZip", body, "确定")
 }
 

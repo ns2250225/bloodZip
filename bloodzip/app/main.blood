@@ -4,7 +4,7 @@
 /// ZIP, TAR, XZ and gzip libraries. All archive bytes are held in memory; see README.md.
 namespace bloodzip
 
-priv const VERSION: str = "0.1.0"
+priv const VERSION: str = "0.2.0"
 priv const MAX_ARCHIVE_BYTES: u64 = 1_073_741_824u64
 
 @derive(Eq, Show, Copy)
@@ -74,6 +74,7 @@ priv fn print_help() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("")
     std.sys.Stdio.eprintln("Notes: creation makes a new archive; adding to an existing archive is not supported.")
     std.sys.Stdio.eprintln("7z writing uses LZMA2 (or Copy at -mx=0), one solid folder, and plain headers.")
+    std.sys.Stdio.eprintln("7z LZMA2 compression/decoding use all available cores; BLOOD_THREADS=N limits the pool.")
     std.sys.Stdio.eprintln("Reading 7z supports plain/compressed headers and Copy/LZMA/LZMA2/Deflate folders.")
 }
 
@@ -363,7 +364,7 @@ priv fn create_single(format: str, sources: Vec<sevenz.Source>, level: u64) -> V
     fail CliError.UnsupportedFormat
 }
 
-priv fn do_create(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+priv fn do_create(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
     if a.operands.is_empty() {
         std.sys.Stdio.eprintln("bloodzip: add needs at least one input path")
         fail CliError.Usage
@@ -550,7 +551,7 @@ priv fn read_single(format: str, data: [u8], archive: str) -> Vec<sevenz.Entry> 
     entries
 }
 
-priv fn load_entries(a: Args, format: str) -> Vec<sevenz.Entry> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+priv fn load_entries(a: Args, format: str) -> Vec<sevenz.Entry> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
     let data = read_checked(a.archive)?
     if data.len() > MAX_ARCHIVE_BYTES {
         std.sys.Stdio.eprintln("bloodzip: archive exceeds the 1 GiB in-memory limit")
@@ -583,7 +584,7 @@ priv fn summarize(entries: [sevenz.Entry]) -> (u64, u64, u64) {
     (files, dirs, total)
 }
 
-priv fn do_list(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+priv fn do_list(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
     if !a.operands.is_empty() { fail CliError.InvalidArguments }
     let entries = load_entries(a, format)?
     if a.json {
@@ -610,7 +611,7 @@ priv fn do_list(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
     0u8
 }
 
-priv fn do_test(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+priv fn do_test(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
     if !a.operands.is_empty() { fail CliError.InvalidArguments }
     let entries = load_entries(a, format)?
     let (files, dirs, total) = summarize(entries)
@@ -681,7 +682,7 @@ priv fn extract_entries(entries: [sevenz.Entry], dest: str, flatten: bool, overw
     std.sys.Stdio.write_out("Extracted $files files and $dirs folders to $dest\n")?
 }
 
-priv fn do_extract(a: Args, format: str, flatten: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+priv fn do_extract(a: Args, format: str, flatten: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
     let dest = a.output
     if dest.is_empty() {
         if a.operands.len() == 1u64 {
@@ -699,7 +700,7 @@ priv fn do_extract(a: Args, format: str, flatten: bool) -> u8 needs { std.sys.Fs
     0u8
 }
 
-priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
     let a = parse_args(std.os.args())?
     if a.command == "help" {
         print_help()
@@ -724,16 +725,18 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std
 
 /// CLI entry point.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
-    try {
-        run()?
-    } catch {
-        std.sys.IoError { .. } => {
-            std.sys.Stdio.eprintln("error: filesystem or I/O operation failed")
-            1u8
-        }
-        e => {
-            std.sys.Stdio.eprintln("error: ${std.text.show(e)}")
-            1u8
+    provide { std.tasks.PoolTasks } {
+        try {
+            run()?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("error: filesystem or I/O operation failed")
+                1u8
+            }
+            e => {
+                std.sys.Stdio.eprintln("error: ${std.text.show(e)}")
+                1u8
+            }
         }
     }
 }

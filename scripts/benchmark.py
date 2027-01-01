@@ -38,11 +38,12 @@ def run_text(argv: list[str]) -> str:
     return proc.stdout
 
 
-def timed(argv: list[str], cwd: Path) -> float:
+def timed(argv: list[str], cwd: Path, env: dict[str, str] | None = None) -> float:
     start = time.perf_counter()
     proc = subprocess.run(
         argv,
         cwd=cwd,
+        env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
@@ -148,19 +149,58 @@ def first_line(text: str, needle: str | None = None) -> str:
     return text.strip().splitlines()[0] if text.strip() else "unknown"
 
 
-def build_variants(bloodzip: Path, sevenzip: Path) -> list[dict]:
+def build_variants(bloodzip: Path, sevenzip: Path, threads: int) -> list[dict]:
     """Each variant has self-contained add/extract argv builders."""
     return [
         {
-            "key": "bloodzip",
-            "name": "bloodZip 0.1.0",
-            "mode": "single",
-            "single_thread": True,
+            "key": "bloodzip-default",
+            "name": "bloodZip（默认多线程）",
+            "mode": "default",
+            "single_thread": False,
+            "env": {"BLOOD_THREADS": str(threads)},
             "add": lambda archive, out: [
                 str(bloodzip), "a", archive.name, "corpus", "-mx=6", "-y",
             ],
             "extract": lambda archive, out: [
                 str(bloodzip), "x", archive.name, "-o", "extract", "-y",
+            ],
+            "verify": lambda archive: [
+                str(bloodzip), "t", archive.name,
+            ],
+        },
+        {
+            "key": "7zip-default",
+            "name": "7-Zip 26.07（级别 6 默认多线程）",
+            "mode": "default",
+            "single_thread": False,
+            "env": {},
+            "add": lambda archive, out: [
+                str(sevenzip), "a", "-t7z", "-mx=6", "-ms=on",
+                "-bso0", "-bsp0", "-y", archive.name, "corpus",
+            ],
+            "extract": lambda archive, out: [
+                str(sevenzip), "x", archive.name, "-oextract",
+                "-y", "-bso0", "-bsp0",
+            ],
+            "verify": lambda archive: [
+                str(sevenzip), "t", archive.name,
+                "-bso0", "-bsp0",
+            ],
+        },
+        {
+            "key": "bloodzip-single",
+            "name": "bloodZip（BLOOD_THREADS=1）",
+            "mode": "single",
+            "single_thread": True,
+            "env": {"BLOOD_THREADS": "1"},
+            "add": lambda archive, out: [
+                str(bloodzip), "a", archive.name, "corpus", "-mx=6", "-y",
+            ],
+            "extract": lambda archive, out: [
+                str(bloodzip), "x", archive.name, "-o", "extract", "-y",
+            ],
+            "verify": lambda archive: [
+                str(bloodzip), "t", archive.name,
             ],
         },
         {
@@ -168,6 +208,7 @@ def build_variants(bloodzip: Path, sevenzip: Path) -> list[dict]:
             "name": "7-Zip 26.07（同参数单线程）",
             "mode": "single",
             "single_thread": True,
+            "env": {},
             "add": lambda archive, out: [
                 str(sevenzip), "a", "-t7z", "-mx=6",
                 "-m0=LZMA2:d=8m:lc=3:lp=0:pb=2:fb=64:mf=bt4",
@@ -177,19 +218,9 @@ def build_variants(bloodzip: Path, sevenzip: Path) -> list[dict]:
                 str(sevenzip), "x", archive.name, "-oextract", "-mmt=1",
                 "-y", "-bso0", "-bsp0",
             ],
-        },
-        {
-            "key": "7zip-default",
-            "name": "7-Zip 26.07（级别 6 默认设置）",
-            "mode": "default",
-            "single_thread": False,
-            "add": lambda archive, out: [
-                str(sevenzip), "a", "-t7z", "-mx=6", "-ms=on",
-                "-bso0", "-bsp0", "-y", archive.name, "corpus",
-            ],
-            "extract": lambda archive, out: [
-                str(sevenzip), "x", archive.name, "-oextract",
-                "-y", "-bso0", "-bsp0",
+            "verify": lambda archive: [
+                str(sevenzip), "t", archive.name, "-mmt=1",
+                "-bso0", "-bsp0",
             ],
         },
     ]
@@ -200,31 +231,38 @@ def measure_variant(variant: dict, runs: int, work: Path, expected: str) -> dict
     out = work / "extract"
     add = variant["add"](archive, out)
     extract = variant["extract"](archive, out)
+    verify = variant["verify"](archive)
+    env = os.environ.copy()
+    env.update(variant.get("env", {}))
 
-    def once() -> tuple[float, float, int]:
+    def once() -> tuple[float, float, float, int]:
         archive.unlink(missing_ok=True)
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir(parents=True)
-        add_seconds = timed(add, work)
+        add_seconds = timed(add, work, env)
         archive_size = archive.stat().st_size
-        extract_seconds = timed(extract, work)
+        verify_seconds = timed(verify, work, env)
+        extract_seconds = timed(extract, work, env)
         got, _, _ = tree_manifest(out / "corpus")
         if got != expected:
             raise RuntimeError(f"{variant['name']}: extracted tree does not match the corpus")
-        return add_seconds, extract_seconds, archive_size
+        return add_seconds, verify_seconds, extract_seconds, archive_size
 
     # Warm the file cache and verify the tool before recording timings.
     once()
     samples = [once() for _ in range(runs)]
     add_med = statistics.median(sample[0] for sample in samples)
-    extract_med = statistics.median(sample[1] for sample in samples)
-    archive_size = samples[-1][2]
+    verify_med = statistics.median(sample[1] for sample in samples)
+    extract_med = statistics.median(sample[2] for sample in samples)
+    archive_size = samples[-1][3]
     return {
         "key": variant["key"],
         "name": variant["name"],
         "add_seconds": [round(s[0], 4) for s in samples],
         "extract_seconds": [round(s[1], 4) for s in samples],
         "add_median": add_med,
+        "verify_seconds": [round(s[1], 4) for s in samples],
+        "verify_median": verify_med,
         "extract_median": extract_med,
         "archive_bytes": archive_size,
     }
@@ -239,6 +277,7 @@ def make_markdown(
     version_7z: str,
     measurements: dict[str, dict],
     runs: int,
+    threads: int,
 ) -> str:
     mib = corpus_bytes / (1024 ** 2)
     now = time.strftime("%Y-%m-%d %H:%M:%S %Z")
@@ -249,7 +288,17 @@ def make_markdown(
             f"| {m['name']} | {m['add_median']:.2f} | {mib / m['add_median']:.2f} "
             f"| {m['archive_bytes'] / (1024 ** 2):.2f} "
             f"| {100.0 * m['archive_bytes'] / corpus_bytes:.2f}% "
-            f"| {m['extract_median']:.3f} | {mib / m['extract_median']:.1f} |"
+            f"| {m['verify_median']:.3f} | {m['extract_median']:.3f} |"
+        )
+
+    def comparison(bz_key: str, z_key: str) -> str:
+        bz = measurements[bz_key]
+        zz = measurements[z_key]
+        return (
+            f"- bloodZip 压缩中位数是 7-Zip 的 {100.0 * bz['add_median'] / zz['add_median']:.1f}%；"
+            f"解码校验（t）中位数是 7-Zip 的 {100.0 * bz['verify_median'] / zz['verify_median']:.1f}%；"
+            f"解压落盘（x）中位数是 7-Zip 的 {100.0 * bz['extract_median'] / zz['extract_median']:.1f}%；"
+            f"归档大小是 7-Zip 的 {100.0 * bz['archive_bytes'] / zz['archive_bytes']:.1f}%。"
         )
 
     lines = [
@@ -276,49 +325,61 @@ def make_markdown(
         f"{corpus_bytes:,} 字节（{mib:.2f} MiB）**。",
         f"- 语料内容清单摘要（SHA-256）：`{corpus_sha}`（排序后的相对路径、长度与内容哈希）。",
         "- 压缩：级别 6、7z 格式、固实归档，输入为同一目录。"
-        "解压：各自解压自己生成的归档到全新目录，并校验解压后文件清单与语料一致。",
+        "解码校验（`t`）：完整解码并验证 CRC，但不写文件。"
+        "解压落盘（`x`）：各自解压自己生成的归档到全新目录，并校验解压后文件清单与语料一致。",
         "- 计时：先预热 1 次，再计时 **"
         f"{runs}** 次并取中位数；包含进程启动、归档读写和落盘时间，使用系统页缓存（热缓存），"
         "输出位于本机临时目录。",
         "- 速度按原始语料大小计算，解压速度因此包含文件系统写入时间。"
         "bloodZip 的级别 6 预设取自 XZ Utils 的预设表：LZMA2、8 MiB 字典、"
-        "BT4、nice length 64、lc=3、lp=0、pb=2。",
+        "BT4、nice length 64、lc=3、lp=0、pb=2。默认压缩/解压使用 Blood 任务池并行；"
+        "`BLOOD_THREADS=1` 可限制为单线程。",
         "",
         "### 命令",
         "",
         "```sh",
-        "# 同参数单线程：LZMA2 8 MiB 字典、BT4、fb=64、单线程、固实",
-        "bloodzip a out.7z corpus -mx=6",
-        "7zz a -t7z -mx=6 -m0=LZMA2:d=8m:lc=3:lp=0:pb=2:fb=64:mf=bt4 -mmt=1 -ms=on out.7z corpus",
-        "# 7-Zip 级别 6 默认设置：自动线程、自动字典（本次测得 LZMA2:12m）",
+        f"# 默认多线程：bloodZip 用 {threads} 个线程；7-Zip 自动选择线程和字典",
+        f"BLOOD_THREADS={threads} bloodzip a out.7z corpus -mx=6",
         "7zz a -t7z -mx=6 -ms=on out.7z corpus",
+        "# 同参数单线程：LZMA2 8 MiB 字典、BT4、fb=64、单线程、固实",
+        "BLOOD_THREADS=1 bloodzip a out.7z corpus -mx=6",
+        "7zz a -t7z -mx=6 -m0=LZMA2:d=8m:lc=3:lp=0:pb=2:fb=64:mf=bt4 -mmt=1 -ms=on out.7z corpus",
         "```",
         "",
-        "## 结果：同参数单线程（实现效率对比）",
+        "## 结果：默认多线程（主要对比）",
         "",
-        "| 工具 | 压缩中位数 (s) | 压缩速度 (MiB/s) | 归档大小 (MiB) | 压缩后/原始 | 解压中位数 (s) | 解压速度 (MiB/s) |",
+        "| 工具 | 压缩中位数 (s) | 压缩速度 (MiB/s) | 归档大小 (MiB) | 压缩后/原始 | 解码校验 t (s) | 解压落盘 x (s) |",
         "|---|---:|---:|---:|---:|---:|---:|",
-        row("bloodzip"),
-        row("7zip-single"),
-        "",
-        "这一组把 7-Zip 限制为与 bloodZip 相同的 LZMA2 参数与单线程。"
-        "两种实现都正确完成了压缩并校验解压结果。",
-        "",
-        "## 结果：级别 6 默认设置（开箱体验对比）",
-        "",
-        "| 工具 | 压缩中位数 (s) | 压缩速度 (MiB/s) | 归档大小 (MiB) | 压缩后/原始 | 解压中位数 (s) | 解压速度 (MiB/s) |",
-        "|---|---:|---:|---:|---:|---:|---:|",
-        row("bloodzip"),
+        row("bloodzip-default"),
         row("7zip-default"),
         "",
-        "这里 7-Zip 使用官方默认的多线程与字典选择；bloodZip 当前是单线程 8 MiB 字典，"
-        "因此这一组不是同参数比较。默认 7-Zip 的归档大小与具体版本的线程/字典策略有关。",
+        "这一组比较两者在级别 6 下的默认行为：bloodZip 默认使用全部可用 CPU 核心并行压缩/解码；"
+        "7-Zip 默认自动选择线程和字典（本次测得 LZMA2:12m）。"
+        "两者都正确完成了压缩，解压结果与语料逐字节一致。",
+        comparison("bloodzip-default", "7zip-default"),
+        "",
+        "## 结果：同参数单线程（单线程实现效率对比）",
+        "",
+        "| 工具 | 压缩中位数 (s) | 压缩速度 (MiB/s) | 归档大小 (MiB) | 压缩后/原始 | 解码校验 t (s) | 解压落盘 x (s) |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+        row("bloodzip-single"),
+        row("7zip-single"),
+        "",
+        "这一组把 bloodZip 限制为 `BLOOD_THREADS=1`，并把 7-Zip 限制为相同的 LZMA2 参数与单线程。"
+        "两种实现都正确完成了压缩并校验解压结果。",
+        comparison("bloodzip-single", "7zip-single"),
         "",
         "## 如何解读",
         "",
         "- 上述表格记录的是本次运行；不同 CPU、文件系统、语料和系统负载会改变绝对值。",
+        "- 两者默认设置不是完全相同的编码参数：7-Zip 使用 12 MiB 字典并自动选择过滤器，"
+        "bloodZip 使用 8 MiB 字典；这是“各自默认设置”的对比。单线程表格固定了字典与参数。",
+        "- bloodZip 的多线程实现把 LZMA2 输入切成独立段，每段以字典重置开始并并行编码；"
+        "这加快了速度，但会牺牲部分跨段匹配，归档体积通常比单线程固实压缩略大。",
+        "- 解码校验（`t`）主要测 CPU 解码；解压落盘（`x`）还包含创建 300 多个文件和目录的"
+        "文件系统开销，因此更能代表实际解压体验。",
         "- bloodZip 是纯 Blood 实现，当前只支持 LZMA2/LZMA1/Deflate/Delta/BCJ 的**读取**子集，"
-        "写入只有 LZMA2 或 Copy；7-Zip 支持的多线程、BCJ2、加密、PPMd 等并未实现。",
+        "写入只有 LZMA2 或 Copy；7-Zip 支持的 BCJ2、加密、PPMd 等并未实现。",
         "- 此项对比只覆盖 7z 压缩/解压吞吐与体积，不涵盖 GUI、压缩包格式覆盖面、"
         "功能完整性或长期维护成熟度。",
         "",
@@ -361,7 +422,8 @@ def main() -> int:
         # directory so the relative "corpus" operand resolves for both tools.
         work = tmp
         measurements = {}
-        for variant in build_variants(bloodzip, sevenzip):
+        threads = os.cpu_count() or 1
+        for variant in build_variants(bloodzip, sevenzip, threads):
             print(f"  {variant['name']} ...", file=sys.stderr)
             measurements[variant["key"]] = measure_variant(
                 variant, args.runs, work, corpus_sha
@@ -369,7 +431,7 @@ def main() -> int:
 
     report = make_markdown(
         host, corpus_bytes, corpus_files, corpus_sha,
-        version_bz, version_7z, measurements, args.runs,
+        version_bz, version_7z, measurements, args.runs, threads,
     )
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

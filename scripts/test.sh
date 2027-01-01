@@ -43,7 +43,7 @@ done > "$IN/big.txt"
 printf '\000\001\002\003\004\005\006\007' > "$IN/raw.bin"
 
 "$BIN" --version > "$TMP/version.txt"
-grep 'BloodZip 0.1.0' "$TMP/version.txt" >/dev/null
+grep 'BloodZip 0.2.0' "$TMP/version.txt" >/dev/null
 ok "prints version"
 "$BIN" --help > "$TMP/help.txt" 2>&1
 grep 'bloodzip a ARCHIVE' "$TMP/help.txt" >/dev/null
@@ -184,5 +184,27 @@ ln -s file.txt "$TMP/link-input/link.txt"
 expect_fail "symlinks are refused when archiving" "$BIN" a "$TMP/link.7z" "$TMP/link-input"
 [ ! -e "$TMP/link.7z" ]
 ok "failed symlink archival leaves no output archive"
+
+# Multi-segment LZMA2 path: a >3 MiB solid stream is split across the task pool. Verify
+# both the native reader and the official 7-Zip oracle on the resulting archive.
+mkdir -p "$TMP/parallel-in"
+: > "$TMP/parallel-in/big.txt"
+i=0
+while [ "$i" -lt 20 ]; do
+  cat "$IN/big.txt" >> "$TMP/parallel-in/big.txt"
+  i=$((i + 1))
+done
+(
+  cd "$TMP"
+  "$BIN" a parallel.7z parallel-in -mx=6 >/dev/null
+)
+"$BIN" t "$TMP/parallel.7z" >/dev/null
+mkdir -p "$TMP/parallel-out"
+"$BIN" x "$TMP/parallel.7z" -o "$TMP/parallel-out" >/dev/null
+diff -r "$TMP/parallel-in" "$TMP/parallel-out/parallel-in" >/dev/null
+if [ -n "$ZZ" ]; then
+  "$ZZ" t "$TMP/parallel.7z" >/dev/null
+fi
+ok "parallel LZMA2 segments round trip and official 7-Zip test"
 
 printf '\nPASS %d checks\n' "$PASS"

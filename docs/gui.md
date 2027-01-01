@@ -79,6 +79,9 @@ no modal dialog or menu is open.
   `bloodzip.exe` on Windows). Set `BLOODZIP_CLI` to override the executable path. The GUI's Add,
   Extract and Test actions therefore use the same verified 7z/ZIP/TAR/XZ/gzip implementation and
   never shell out to 7-Zip.
+- The CLI's 7z LZMA2 compression and decoding now use all available CPU cores by default, so GUI
+  archive operations benefit from the same parallel path. The GUI still waits synchronously for
+  the child process and has no background job queue.
 - `l --json` is a small machine-readable archive listing mode added to the CLI for the GUI. It
   returns name, size, directory flag and CRC for each member.
 - All GUI operations are synchronous while the CLI runs. The window is unresponsive during a long

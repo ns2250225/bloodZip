@@ -1310,6 +1310,118 @@ pub fn decode_lzma2_raw(input: [u8], options: Lzma2Options = Lzma2Options {}) ->
     out
 }
 
+@derive(Copy)
+priv struct Lzma2Segment {
+    start: u64
+    len: u64
+    unpack: u64
+}
+
+/// Split a raw LZMA2 stream at dictionary-reset chunks. Each returned segment is independently
+/// decodable (the encoder emitted a fresh dictionary at the boundary); the final segment includes
+/// the stream's end marker.
+priv fn lzma2_segments(input: [u8]) -> Vec<Lzma2Segment> fails { Error } {
+    let segments = Vec.new<Lzma2Segment>()
+    let at = 0u64
+    let seg_start = 0u64
+    let seg_unpack = 0u64
+    let active = false
+    while at < input.len() {
+        let control = input[at]
+        let chunk_start = at
+        if control == 0u8 {
+            if active {
+                segments.push(Lzma2Segment {
+                    start: seg_start,
+                    len: at + 1u64 - seg_start,
+                    unpack: seg_unpack,
+                })
+            }
+            return segments
+        }
+        let unpack = 0u64
+        let next = 0u64
+        let new_segment = false
+        if control == 1u8 || control == 2u8 {
+            if input.len - at < 3u64 { fail Error.Truncated }
+            let size = (((input[at + 1u64].to_u64() << 8u64) | input[at + 2u64].to_u64()) + 1u64)
+            if size > input.len - at - 3u64 { fail Error.Truncated }
+            unpack = size
+            next = at + 3u64 + size
+            new_segment = control == 1u8
+        } else if control >= 0x80u8 {
+            if input.len - at < 5u64 { fail Error.Truncated }
+            let reset = (control.to_u64() >> 5u64) & 3u64
+            let extra = if reset >= 2u64 { 1u64 } else { 0u64 }
+            if input.len - at < 5u64 + extra { fail Error.Truncated }
+            unpack = ((control.to_u64() & 0x1fu64) << 16u64)
+                + (((input[at + 1u64].to_u64() << 8u64) | input[at + 2u64].to_u64()) + 1u64)
+            let comp = (((input[at + 3u64].to_u64() << 8u64) | input[at + 4u64].to_u64()) + 1u64)
+            if comp > input.len - at - 5u64 - extra { fail Error.Truncated }
+            next = at + 5u64 + extra + comp
+            new_segment = reset == 3u64
+        } else {
+            fail Error.Corrupt
+        }
+        if new_segment {
+            if active {
+                segments.push(Lzma2Segment {
+                    start: seg_start,
+                    len: chunk_start - seg_start,
+                    unpack: seg_unpack,
+                })
+            }
+            seg_start = chunk_start
+            seg_unpack = 0u64
+            active = true
+        } else if !active {
+            fail Error.Corrupt
+        }
+        seg_unpack += unpack
+        at = next
+    }
+    fail Error.Truncated
+}
+
+priv fn lzma2_decode_segment(input: [u8], segment: Lzma2Segment, options: Lzma2Options) -> Vec<u8> {
+    let bytes = Vec.with_capacity_u8(segment.len + 1u64)
+    bytes.push_bytes(input[segment.start..segment.start + segment.len])
+    // Non-final segments have no end marker; final segments already contain one. With
+    // single_stream=true, an extra 0x00 after the marker is harmless trailing input.
+    bytes.push(0x00u8)
+    let segment_options = Lzma2Options {
+        max_out: segment.unpack,
+        max_dict: options.max_dict,
+        dict_size: options.dict_size,
+        single_stream: true,
+    }
+    decode_lzma2_raw(bytes.view_of(), segment_options) catch { _ => return Vec.new<u8>() }
+}
+
+/// Decode a raw LZMA2 stream, handling independent dictionary-reset segments in parallel.
+/// Streams with a single segment use the ordinary sequential decoder. Segment output lengths are
+/// checked before being concatenated in stream order.
+pub fn decode_lzma2_raw_segmented(input: [u8], options: Lzma2Options = Lzma2Options {}) -> Vec<u8>
+    needs { std.tasks.Tasks } fails { Error } {
+    if input.len() == 0u64 { return decode_lzma2_raw(input, options)? }
+    let segments = lzma2_segments(input)?
+    if segments.len() <= 1u64 || std.tasks.Tasks.width() <= 1u64 {
+        return decode_lzma2_raw(input, options)?
+    }
+    let total = 0u64
+    for i in 0..segments.len() {
+        if segments[i].unpack > options.max_out - total { fail Error.OutputTooLarge }
+        total += segments[i].unpack
+    }
+    let parts = std.tasks.par_map(segments, |s| lzma2_decode_segment(input, s, options))
+    let out = Vec.with_capacity_u8(total)
+    for i in 0..parts.len() {
+        if parts[i].len() != segments[i].unpack { fail Error.Corrupt }
+        out.push_bytes(parts[i])
+    }
+    out
+}
+
 /// Retained LZMA decoder state for incremental chunk decoding: probability model, coder
 /// state and rep distances, and up to two dictionary windows of decoded history (trimmed
 /// amortized to the dictionary size). The streaming XZ decoder parses chunk headers, applies

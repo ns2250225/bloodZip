@@ -265,7 +265,7 @@ jobs:
           Automated build from \`main\` at \`${GITHUB_SHA}\`.
 
           This is a rolling pre-release, rebuilt on every push to \`main\`.
-          For a stable version use a release tag such as \`v0.1.0\`.
+          For a stable version use a release tag such as \`v0.2.0\`.
           SHA-256 checksums are included in \`SHA256SUMS\`.
           EOF
           if gh release view "$tag" >/dev/null 2>&1; then

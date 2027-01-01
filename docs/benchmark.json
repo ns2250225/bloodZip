@@ -1,0 +1,138 @@
+{
+  "host": {
+    "os": "macOS 26.1 (Mac14,3)",
+    "machine": "arm64",
+    "cpu_count": "8",
+    "cpu": "Apple M2",
+    "memory": "8 GiB",
+    "model": "Mac14,3"
+  },
+  "corpus": {
+    "sha256": "474be69d7af2073c68051a87971bbba8a3fe3c2285ad8da1ebf13bc07bce7190",
+    "files": 304,
+    "bytes": 12463167
+  },
+  "versions": {
+    "bloodzip": "BloodZip 0.2.0 - native Blood, Blood v0.0.30",
+    "7zip": "7-Zip (z) 26.07 (arm64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-12-29"
+  },
+  "runs": 5,
+  "measurements": {
+    "bloodzip-default": {
+      "key": "bloodzip-default",
+      "name": "bloodZip（默认多线程）",
+      "add_seconds": [
+        0.3884,
+        0.3917,
+        0.3897,
+        0.393,
+        0.3904
+      ],
+      "extract_seconds": [
+        0.0272,
+        0.0268,
+        0.0285,
+        0.0271,
+        0.0302
+      ],
+      "add_median": 0.3904020829941146,
+      "verify_seconds": [
+        0.0272,
+        0.0268,
+        0.0285,
+        0.0271,
+        0.0302
+      ],
+      "verify_median": 0.027181249985005707,
+      "extract_median": 0.08360949999769218,
+      "archive_bytes": 3735875
+    },
+    "7zip-default": {
+      "key": "7zip-default",
+      "name": "7-Zip 26.07（级别 6 默认多线程）",
+      "add_seconds": [
+        0.971,
+        0.9695,
+        0.9704,
+        0.9731,
+        0.9702
+      ],
+      "extract_seconds": [
+        0.0469,
+        0.0465,
+        0.0468,
+        0.0469,
+        0.0468
+      ],
+      "add_median": 0.9703688330191653,
+      "verify_seconds": [
+        0.0469,
+        0.0465,
+        0.0468,
+        0.0469,
+        0.0468
+      ],
+      "verify_median": 0.04681850000633858,
+      "extract_median": 0.0782849169918336,
+      "archive_bytes": 3592357
+    },
+    "bloodzip-single": {
+      "key": "bloodzip-single",
+      "name": "bloodZip（BLOOD_THREADS=1）",
+      "add_seconds": [
+        1.908,
+        1.8867,
+        1.8814,
+        1.8807,
+        1.9196
+      ],
+      "extract_seconds": [
+        0.0796,
+        0.0796,
+        0.0797,
+        0.0795,
+        0.0792
+      ],
+      "add_median": 1.8866933330136817,
+      "verify_seconds": [
+        0.0796,
+        0.0796,
+        0.0797,
+        0.0795,
+        0.0792
+      ],
+      "verify_median": 0.07958291698014364,
+      "extract_median": 0.13659558299696073,
+      "archive_bytes": 3608370
+    },
+    "7zip-single": {
+      "key": "7zip-single",
+      "name": "7-Zip 26.07（同参数单线程）",
+      "add_seconds": [
+        1.8965,
+        1.8825,
+        1.8834,
+        1.8851,
+        1.8869
+      ],
+      "extract_seconds": [
+        0.0464,
+        0.0463,
+        0.0463,
+        0.0463,
+        0.0464
+      ],
+      "add_median": 1.8851081249886192,
+      "verify_seconds": [
+        0.0464,
+        0.0463,
+        0.0463,
+        0.0463,
+        0.0464
+      ],
+      "verify_median": 0.0462855419900734,
+      "extract_median": 0.08010812499560416,
+      "archive_bytes": 3568825
+    }
+  }
+}

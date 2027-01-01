@@ -6,7 +6,7 @@ license.
 
 | Component | Where | License / notes |
 |---|---|---|
-| Blood compiler, standard library, and official `xz`, `zip`, `tar` and UI packages | `~/.blood`, `bloodzip/vendor/`, `vendor/blood-release/` | MIT for the Blood project; see the upstream [repository](https://github.com/anomalyco/blood) and `LICENSE` in the distribution. The UI package includes its native platform host sources. |
+| Blood compiler, standard library, and official `xz`, `zip`, `tar` and UI packages | `~/.blood`, `bloodzip/vendor/`, `vendor/blood-release/` | MIT for the Blood project; see the upstream [repository](https://github.com/anomalyco/blood) and `LICENSE` in the distribution. The UI package includes its native platform host sources. The vendored `xz/lzma2.blood` has a local parallel segmented-decode addition documented in `bloodzip/vendor/PROVENANCE.md`. |
 | blood-zig adapter | `~/.local/src/blood-zig`, `~/.local/blood-zig` | MIT; commit `ebc1aa58379458cc7ea5bb49eac1c184dd539431`. |
 | Zig | `~/.local/toolchains/zig-0.17.1` | MIT; official 0.17.1 distribution. |
 | 7-Zip 26.07 source code | `vendor/7zip-src/` | Predominantly GNU LGPL 2.1+, with the unRAR restriction on some RAR files and BSD/public-domain files as stated there. Read `vendor/7zip-src/DOC/License.txt`. Downloaded as reference material; BloodZip neither links nor compiles this C++ tree. |

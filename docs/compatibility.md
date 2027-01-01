@@ -2,9 +2,10 @@
 
 ## Feature matrix
 
-| Capability | BloodZip 0.1.0 | Notes |
+| Capability | bloodZip 0.2.0 | Notes |
 |---|---|---|
 | Create `.7z` | Yes | Plain header, one solid folder, LZMA2 for `-mx=1..9`, Copy for `-mx=0` |
+| Multi-threaded 7z compression/decoding | Yes | LZMA2 input is split into independent dictionary-reset segments; Blood task pool compresses/decodes in parallel. `BLOOD_THREADS=N` limits the pool. Archives remain one 7z folder |
 | List/test/extract `.7z` | Yes | Plain and encoded headers; linear chains of Copy/LZMA1/LZMA2/Deflate/BCJ/Delta |
 | Add/update/delete inside an existing 7z | No | `a` always creates a new archive; `-y` replaces an existing path |
 | 7z solid archives with multiple substreams | Yes | Splits the decoded folder by SubStreamsInfo sizes |
@@ -57,7 +58,7 @@ The official macOS arm64 `7zz` binary from the 26.07 release was used as an orac
 
 ## Safety checks in the automated suite
 
-`scripts/test.sh` performs 37 checks:
+`scripts/test.sh` performs 38 checks:
 
 - Corrupting a packed byte makes `bloodzip t` fail; the test expects a non-zero exit.
 - Official `BCJ` (all eight supported architectures) and `Delta` filter chains with LZMA2
@@ -67,6 +68,7 @@ The official macOS arm64 `7zz` binary from the 26.07 release was used as an orac
 - Archiving a directory containing a symlink fails and leaves no output archive.
 - Extraction refuses to overwrite an existing file unless `-y` is given.
 - Flat extraction and positional output directories are exercised.
+- A >3 MiB parallel LZMA2 7z archive is round-tripped and verified with official 7-Zip when available.
 - The official `7zz` oracle is optional in the script; when unavailable, only the checks
   that invoke it are skipped.
 
@@ -78,8 +80,8 @@ directory-only archives, corruption, CLI basename/format/output-name helpers.
 
 | Platform | Artifact | Build path | Runtime validation |
 |---|---|---|---|
-| macOS 15+ arm64 | `dist/bloodzip-macos-arm64` | Native Blood + Homebrew Clang 22 | Built and exercised with the 37-check suite on this Mac |
-| macOS 15+ x86-64 | `dist/bloodzip-macos-x64` | Blood `macos-x64` target + Homebrew Clang 22 | Exercised with the 37-check suite under Rosetta 2 on this Mac |
+| macOS 15+ arm64 | `dist/bloodzip-macos-arm64` | Native Blood + Homebrew Clang 22 | Built and exercised with the 38-check suite on this Mac |
+| macOS 15+ x86-64 | `dist/bloodzip-macos-x64` | Blood `macos-x64` target + Homebrew Clang 22 | Exercised with the 38-check suite under Rosetta 2 on this Mac |
 | Linux x86-64 (glibc 2.27+) | `dist/bloodzip-linux-x64`, `dist/bloodzip-gui-linux-x64` | Blood target `linux-x64`; GUI built in Actions with Clang 19 + wgpu-native v29 | The Actions `linux` job runs the CLI test suite (the Windows-fixture BCJ branch is skipped there) and the GUI operation selftest; desktop menus were not loaded in a full desktop session |
 | Windows 10+ x86-64 | `dist/bloodzip-windows-x64.exe`, `dist/bloodzip-gui-windows-x64.exe` | Blood target `windows-x64` + blood-zig + Zig 0.17.1 (MinGW-w64 ABI) | Built in Actions; PE structure checked; not run on Windows |
 | macOS universal GUI | `dist/BloodZip.app` | Blood UI + Arm64/x86-64 lipo | Offscreen Metal renders on both slices, GUI operation selftest, live window launch; ad-hoc signed |

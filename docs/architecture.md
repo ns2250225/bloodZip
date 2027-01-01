@@ -12,7 +12,8 @@ bloodzip/app/sevenz.blood    7z container writer and reader, CRC checks, filenam
 bloodzip/gui/main.blood      Blood GUI: menus, toolbar, address bar, file/archive views,
                              dialogs, operations and keyboard shortcuts
 bloodzip/gui/selftest.blood  GUI operation-level regression harness
-bloodzip/vendor/xz/          pure-Blood XZ, raw LZMA1/LZMA2, range/range-coder state
+bloodzip/vendor/xz/          pure-Blood XZ, raw LZMA1/LZMA2, segmented parallel decode,
+                             range/range-coder state
 bloodzip/vendor/zip/         pure-Blood ZIP/ZIP64 reader and deterministic writer
 bloodzip/vendor/tar/         pure-Blood streaming USTAR/PAX/GNU tar reader and writer
 bloodzip/vendor/blood-ui/    official Blood UI toolkit and its UI/GPU support packages
@@ -37,7 +38,7 @@ translation of that tree.
 | Signature/start header, varints, digests, archived properties | `DOC/7zFormat.txt`, `Archive/7z/7zHeader.h`, `7zIn.cpp` | `sevenz.write_varint`, `sevenz.varint_at`, `sevenz.read_digests`, `sevenz.from_bytes` |
 | Pack/Unpack/SubStreams/FilesInfo | `Archive/7z/7zIn.cpp`, `7zOut.cpp` | `sevenz.read_streams`, `sevenz.read_files`, `sevenz.create` |
 | 7z folder decoding | `Archive/7z/7zDecode.cpp` | `sevenz.decode_blob`, `sevenz.decode_streams` |
-| LZMA/LZMA2 codecs | `C/LzmaDec.c`, `C/Lzma2Dec.c`, `C/LzmaEnc.c` | Blood `pkg/xz` raw LZMA1/LZMA2 (`xz.encode_lzma2_raw`, `xz.decode_lzma1_raw`, `xz.decode_lzma2_raw`) |
+| LZMA/LZMA2 codecs | `C/LzmaDec.c`, `C/Lzma2Dec.c`, `C/LzmaEnc.c` | Blood `pkg/xz` raw LZMA1/LZMA2 and multithreaded segment helpers (`xz.encode_lzma2_raw`, `xz.decode_lzma2_raw_segmented`) |
 | Deflate codec | `C/DeflateDec.c` | `std.compress.deflate.inflate_raw` |
 | ZIP / TAR adapters | `Archive/Zip`, `Archive/Tar` | Blood `pkg/zip`, `pkg/tar` |
 | XZ / gzip streams | external XZ/gzip formats | Blood `pkg/xz` and `std.compress.gzip` |
@@ -51,7 +52,11 @@ translation of that tree.
 1. Validates names and rejects duplicate entries.
 2. Concatenates all non-empty regular files in entry order into one solid buffer. Empty
    files and directories carry no substream.
-3. For level 1–9, encodes the solid buffer with raw LZMA2 using the Blood `xz` preset.
+3. For level 1–9, splits the solid buffer into up to one segment per task-pool worker
+   (minimum 1 MiB per segment when the input is large enough), encodes each segment with
+   raw LZMA2 using the Blood `xz` preset in parallel through `std.tasks.par_map`, and
+   concatenates the segments into one LZMA2 stream. Each segment starts with a dictionary
+   reset; intermediate LZMA2 end markers are stripped and a single final end marker is kept.
    Level 0, or an all-empty input, uses Copy (method `00`).
 4. Builds a plain `kHeader` with one folder, one packed stream, per-file substream sizes,
    all-defined CRC32s, UTF-16LE NUL-terminated names, optional FILETIME mtimes, and
@@ -61,7 +66,9 @@ translation of that tree.
 
 Writing a plain header is legal 7z and keeps the writer simple. It avoids any dependency
 on the 7z LZMA1 header coder when creating archives. 7-Zip 26.07 accepts these archives;
-it displays `Solid = +` and the expected per-file CRC values.
+it displays `Solid = +` and the expected per-file CRC values. Parallel segments trade some
+cross-segment match opportunities for throughput, so a default multithreaded archive can be
+slightly larger than the same input compressed with one thread (or by 7-Zip).
 
 ## 7z read path
 
@@ -81,7 +88,11 @@ it displays `Solid = +` and the expected per-file CRC values.
    coder output size. The final folder output must match substream sizes and is checked
    against all defined folder, packed-stream and substream CRCs before members become
    available.
-5. Maps non-empty stream-bearing files to flattened substreams in file order. Empty-file
+5. For LZMA2 folders, scans chunk headers for dictionary-reset boundaries. When more than
+   one independent segment exists, the segments are decoded in parallel with
+   `std.tasks.par_map` and concatenated in stream order; single-segment streams use the
+   ordinary sequential decoder. Both paths verify decoded lengths.
+6. Maps non-empty stream-bearing files to flattened substreams in file order. Empty-file
    and directory bitsets are indexed separately exactly as the format specifies.
 
 ## CLI path
