@@ -41,7 +41,10 @@ depending on macOS version). The six services are:
   selected in the Add dialog. From there the user can choose the archive name and format, a 7z
   AES-256 password (7z only), a split volume size in MiB (all formats), and the compression level.
   This is the entry point for multi-volume archives of any format and for password-protected 7z
-  archives from the right-click menu.
+  archives from the right-click menu. After pressing 添加, the GUI shows an asynchronous progress
+  dialog with an animated bar and then a completion result dialog summarizing the output path,
+  item count, format, level, split size and encryption, so the right-click flow always gives
+  visible feedback instead of silently returning to the file list.
 
 The Add dialog selects items from one folder. If a single Services call carries items from several
 folders, only those in the first item's folder are preselected; the status bar reports how many

@@ -6,7 +6,7 @@
 
 **bloodZip** 是用 [Blood](https://github.com/anomalyco/blood) 编写的原生归档工具、中文图形界面和系统右键集成。7z 容器读写、命令行、GUI 状态与布局均为 Blood 源码实现；不包装、不链接 7-Zip 的 C++ 引擎。官方 7-Zip 仅作为格式互操作与性能测试的对照程序。
 
-> **0.4.0 范围说明**：bloodZip 是可用的核心功能版，不是完整 7-Zip 的逐行移植或功能对等替代品。它支持 7z、ZIP、TAR、XZ、gzip 的常用创建、列表、测试和解压路径；所有格式都支持 `.001` 分卷与分卷识别解压，7z、ZIP、TAR、XZ、gzip 都有默认并行的打包/编解码阶段（gzip 解压仍为顺序）；7z 另支持 AES-256 数据加密。BCJ2、PPMd、RAR/CAB/ISO、加密头写入和恢复记录等仍未实现。详见[已知限制](#已知限制)。
+> **0.5.0 范围说明**：bloodZip 是可用的核心功能版，不是完整 7-Zip 的逐行移植或功能对等替代品。它支持 7z、ZIP、TAR、XZ、gzip 的常用创建、列表、测试和解压路径；所有格式都支持 `.001` 分卷与分卷识别解压，7z、ZIP、TAR、XZ、gzip 都有默认并行的打包/编解码阶段（gzip 解压仍为顺序）；7z 另支持 AES-256 数据加密。0.5.0 的 GUI 创建流程使用异步 CLI、实时进度对话框和完成结果提示。BCJ2、PPMd、RAR/CAB/ISO、加密头写入和恢复记录等仍未实现。详见[已知限制](#已知限制)。
 
 ![bloodZip 中文图形界面](docs/screenshots/main-window.png)
 
@@ -26,7 +26,7 @@
 
 下面是在本机对同一份 7z 语料做的实测，不是估算。测试日期为 **2027-01-02**，详细结果和复现命令见 [docs/benchmark.md](docs/benchmark.md)。
 
-以下性能数据采集自 bloodZip **0.2.0**；0.3.0 和 0.4.0 的 7z 默认压缩/解压路径沿用同一实现，但没有重新运行这份基准。0.4.0 新增的 ZIP/XZ/TAR/gzip 并行路径和全格式分卷不在该 7z 基准内。
+以下性能数据采集自 bloodZip **0.2.0**；0.3.0、0.4.0 和 0.5.0 的 7z 默认压缩/解压路径沿用同一实现，但没有重新运行这份基准。0.4.0 新增的 ZIP/XZ/TAR/gzip 并行路径和全格式分卷不在该 7z 基准内。
 
 **测试环境**
 
@@ -84,6 +84,7 @@ bloodZip 0.2.0 默认使用全部 8 个逻辑核心并行压缩和解码。7-Zip
 - 7-Zip File Manager 风格布局：`文件 / 编辑 / 视图 / 工具 / 帮助` 菜单、`添加 / 解压 / 测试 / 新建文件夹 / 删除 / 信息 / 上级 / 刷新` 工具栏、可编辑地址栏、`名称 / 大小 / 类型 / 修改时间` 列表和状态栏。
 - 浏览本地目录；打开 7z/ZIP/TAR/XZ/gzip 归档；在归档内进入/返回虚拟目录。
 - **添加到压缩包**（7z/ZIP/TAR/XZ/GZ、压缩级别 0–9、显示参与项目数；所有格式可设置 MiB 分卷大小，7z 可额外设置密码）、**解压**（目标路径、覆盖、取消目录层级、完成后打开目标目录）、**测试压缩包**、**新建文件夹**、**重命名**、**删除确认**、**详细信息**、**选项**、**关于**。
+- **创建进度与完成提示**：点击“添加”后立即显示响应式进度对话框（动画进度条、目标路径、运行状态），CLI 在后台异步执行；完成后弹出“创建完成”结果对话框，列出位置、项目数、格式、压缩级别、分卷和加密信息；失败则显示明确错误。进度对话框不能误点遮罩或按 Esc 关闭，避免后台任务失去反馈。
 - **加密归档**：打开加密的 7z 时 GUI 显示密码输入对话框；正确密码用于本次会话的列表、测试和解压，错误密码会再次提示。密码不写入磁盘；密码输入框为明文显示，没有掩码。
 - 支持全选、取消选择、反向选择和 Cmd/Ctrl 快捷键。
 - 界面固定为简体中文；macOS 应用程序菜单也中文化。macOS 使用透明标题栏与全尺寸内容视图，GUI 预留 28 pt 标题栏安全区，菜单栏位于其下，不会与关闭/最小化/最大化按钮重叠。
@@ -212,7 +213,7 @@ bloodzip a disk.img.gz disk.img
 | 触发 | 行为 |
 |---|---|
 | 推送到 `main` | 构建并测试三平台；更新滚动预发布 `continuous`（不覆盖正式版本） |
-| 推送 `v*` 标签（如 `v0.4.0`） | 构建并测试三平台；创建/更新对应的正式 GitHub Release |
+| 推送 `v*` 标签（如 `v0.5.0`） | 构建并测试三平台；创建/更新对应的正式 GitHub Release |
 | Pull Request | 只构建和测试，不发布 |
 | 手动 `workflow_dispatch` | 构建并按当前分支发布滚动预发布 |
 
@@ -235,11 +236,11 @@ bloodzip a disk.img.gz disk.img
 ### 发布新版本
 
 ```sh
-git tag v0.4.0
-git push origin v0.4.0
+git tag v0.5.0
+git push origin v0.5.0
 ```
 
-若存在 `docs/release-notes/v0.4.0.md`，工作流会把它作为 Release 说明；否则使用 GitHub 自动生成的说明。滚动构建使用标签 `continuous`，标记为 prerelease。
+若存在 `docs/release-notes/v0.5.0.md`，工作流会把它作为 Release 说明；否则使用 GitHub 自动生成的说明。滚动构建使用标签 `continuous`，标记为 prerelease。
 
 ### 本机构建
 
@@ -259,9 +260,9 @@ Linux 与 Windows 的构建步骤见工作流；也可以直接运行 `scripts/c
 
 ## 验证
 
-- **CLI 回归**：本机完整 **61 项**通过，覆盖 7z 0/6 级、Copy/LZMA/LZMA2/Deflate、8 种 BCJ、Delta、ZIP/TAR/XZ/gzip、官方 7-Zip 互操作、AES-256 加密创建/读取、错误密码与缺失密码、`BLOODZIP_PASSWORD`、加密头读取、分卷与加密分卷、官方 7-Zip 分卷、损坏归档、路径穿越和符号链接安全，以及 >3 MiB 并行 LZMA2 归档；另含多块 XZ 并行压缩/解码、多成员 gzip 压缩、ZIP/TAR 并行条目往返，以及 ZIP/TAR/XZ/gzip 四种格式的分卷创建和从 `.002` 解压比较。GitHub Actions 的 macOS/Linux job 运行同一脚本的 **52 项**：其中 9 项 BCJ/Delta 解码测试以 Windows 交叉产物作为测试夹具，只在构建了该产物的本机工作区执行，CI 中自动跳过；另有 12 项 Blood 原生测试在 CI 中通过。
+- **CLI 回归**：本机完整 **62 项**通过，覆盖 7z 0/6 级、Copy/LZMA/LZMA2/Deflate、8 种 BCJ、Delta、ZIP/TAR/XZ/gzip、官方 7-Zip 互操作、AES-256 加密创建/读取、错误密码与缺失密码、`BLOODZIP_PASSWORD`、加密头读取、分卷与加密分卷、官方 7-Zip 分卷、损坏归档、路径穿越和符号链接安全，以及 >3 MiB 并行 LZMA2 归档；另含多块 XZ 并行压缩/解码、多成员 gzip 压缩、ZIP/TAR 并行条目往返，ZIP/TAR/XZ/gzip 四种格式的分卷创建和从 `.002` 解压比较，以及 GUI 异步任务使用的隐藏状态文件成功/失败标记。GitHub Actions 的 macOS/Linux job 运行同一脚本的 **53 项**：其中 9 项 BCJ/Delta 解码测试以 Windows 交叉产物作为测试夹具，只在构建了该产物的本机工作区执行，CI 中自动跳过；另有 12 项 Blood 原生测试在 CI 中通过。
 - **Blood 原生测试**：12 项通过（含 AES-256 FIPS-197 测试向量）。
-- **GUI 操作自测**：通过 GUI 状态机实际创建 7z/ZIP/TAR/XZ/gzip、所有格式的 `.001` 分卷、加密分卷 7z，验证分卷打开/测试、7z 密码打开流程、错误密码拒绝、解压、CRC 测试、内容比对、新建/重命名/删除文件夹。
+- **GUI 操作自测**：通过 GUI 状态机实际创建 7z/ZIP/TAR/XZ/gzip、所有格式的 `.001` 分卷、加密分卷 7z，验证异步进度/完成提示路径、分卷打开/测试、7z 密码打开流程、错误密码拒绝、解压、CRC 测试、内容比对、新建/重命名/删除文件夹。
 - **GUI 真实窗口**：macOS 实窗确认标题栏安全区和中文菜单无重叠；Finder Services 六个动作经 `NSPerformService` 实际触发。
 - **渲染**：macOS arm64/x86-64 的离屏 Metal 渲染通过；GitHub Actions 的 Linux job 也用 wgpu-native Vulkan 和 Mesa lavapipe 通过了主界面离屏渲染（2240×1440 PNG）。macOS 截图位于 [docs/screenshots/](docs/screenshots/)。
 - **性能**：见[性能对比](#与官方-7-zip-的性能对比)，复现脚本为 [scripts/benchmark.py](scripts/benchmark.py)，原始数据为 [docs/benchmark.json](docs/benchmark.json)。

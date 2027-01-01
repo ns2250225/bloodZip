@@ -1,6 +1,6 @@
 namespace bloodzipgui
 
-priv const VERSION: str = "0.4.0"
+priv const VERSION: str = "0.5.0"
 /// Height of the reserved macOS titlebar strip (native traffic lights span the first 22 pt).
 priv const MAC_TITLEBAR_PT: f32 = 28.0
 priv const FORMAT_NAMES: [str; 5] = ["7z", "zip", "tar", "xz", "gzip"]
@@ -26,6 +26,7 @@ priv enum DialogKind {
     ConfirmDelete
     Result
     Password
+    Progress
 }
 
 @derive(Copy, Eq)
@@ -69,6 +70,7 @@ priv enum Msg {
     ToggleOpenAfter
     ConfirmDialog
     CancelDialog
+    PollCreate
 }
 
 @derive(std.Json)
@@ -123,6 +125,14 @@ priv struct State {
     pending_names: Vec<str> = []
     rename_old: str = ""
     rename_parent: str = ""
+    pending_target: str = ""
+    pending_success: str = ""
+    pending_cwd: str = ""
+    pending_status_file: str = ""
+    pending_out_file: str = ""
+    pending_err_file: str = ""
+    create_frame: u64 = 0u64
+    create_seq: u64 = 0u64
 }
 
 priv struct RunResult {
@@ -369,7 +379,7 @@ priv fn run_cli(cli: str, args: Vec<str>, cwd: str) -> RunResult needs { std.sys
 }
 
 /// Run the CLI with BLOODZIP_PASSWORD in the child environment so the password never appears in argv.
-priv fn run_cli_password(cli: str, args: Vec<str>, cwd: str, password: str) -> RunResult needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+priv fn password_command(cli: str, args: Vec<str>, cwd: str, password: str) -> std.sys.Command needs { std.sys.Env } {
     let argv = Vec.new<str>()
     argv.push(cli.clone())
     for i in 0..args.len() { argv.push(args[i].clone()) }
@@ -391,7 +401,39 @@ priv fn run_cli_password(cli: str, args: Vec<str>, cwd: str, password: str) -> R
         env.push(secret)
         cmd.env = .Some(env)
     }
-    execute_cli(mut cmd, cwd)?
+    if !cwd.is_empty() { cmd.cwd = cwd.clone() }
+    cmd
+}
+
+priv fn run_cli_password(cli: str, args: Vec<str>, cwd: str, password: str) -> RunResult needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    execute_cli(mut password_command(cli, args, cwd.clone(), password), cwd)?
+}
+
+/// Start the CLI detached, redirect its output to files and ask it to publish an atomic status
+/// file when finished. The GUI polls that file, so no linear child handle lives in UI state.
+priv fn spawn_cli_password(cli: str, args: Vec<str>, cwd: str, password: str, status_file: str, out_file: str, err_file: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    let full_args = Vec.new<str>()
+    for i in 0..args.len() { full_args.push(args[i].clone()) }
+    let status_arg = "--status-file=".clone()
+    status_arg.push(status_file.clone())
+    full_args.push(status_arg)
+    let cmd = password_command(cli, full_args, cwd, password)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .File { path: out_file.clone(), append: false },
+        stderr: .File { path: err_file.clone(), append: false },
+        own_group: false,
+        reset_sigpipe: false,
+        detached: true,
+    }) catch { _ => return false }
+    match std.sys.IoChild.detach(move child) {
+        .Ok { value: _ } => true
+        .Err { error: detached_error } => {
+            let std.sys.IoDetachError { child, error: _ } = move detached_error
+            let _ = std.sys.IoChild.close(move child) catch { _ => return false }
+            false
+        }
+    }
 }
 
 priv fn cli_error_text(res: RunResult) -> str {
@@ -875,7 +917,15 @@ priv fn delete_any(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
-priv fn run_create(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+priv struct CreatePlan {
+    args: Vec<str>
+    cwd: str
+    secret: str
+    target: str
+    success_body: str
+}
+
+priv fn build_create_plan(mut s: State) -> Option<CreatePlan> {
     let selected_n = selected_count(s)
     let inputs = Vec.new<str>()
     for i in 0..s.rows.len() {
@@ -883,12 +933,12 @@ priv fn run_create(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.En
     }
     if inputs.len() == 0u64 {
         show_result(mut s, "添加到压缩包", "没有可添加的项目。")
-        return
+        return .None
     }
     let target = resolve_from(s.local_dir.clone(), s.archive_name.trim())
     if target.is_empty() {
         show_result(mut s, "添加到压缩包", "压缩包路径为空。")
-        return
+        return .None
     }
     let fmt_ix = if s.add_format < 5u64 { s.add_format } else { 0u64 }
     let password = s.password.clone()
@@ -899,13 +949,13 @@ priv fn run_create(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.En
         std.num.parse_u64(split_spec) catch {
             _ => {
                 show_result(mut s, "添加到压缩包", "分卷大小必须是非负整数（单位 MiB），0 表示不分卷。")
-                return
+                return .None
             }
         }
     }
     if fmt_ix != 0u64 && !password.is_empty() {
         show_result(mut s, "添加到压缩包", "密码加密目前仅支持 7z 格式。请选择 7z，或清空密码。分卷可用于所有格式。")
-        return
+        return .None
     }
     let args = Vec.new<str>()
     args.push("a")
@@ -926,17 +976,108 @@ priv fn run_create(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.En
     }
     let cwd = s.local_dir.clone()
     let secret = if fmt_ix == 0u64 { password.clone() } else { "".clone() }
-    let res = run_cli_password(s.cli.clone(), args, cwd, secret)?
+    let success_body = "压缩包已创建完成。\n\n位置：${target}\n项目：${inputs.len()} 个\n格式：${FORMAT_NAMES[fmt_ix]}，压缩级别 ${s.level}"
+    if split_mb > 0u64 { success_body.push("\n分卷：每卷 ${split_mb} MiB（.001、.002…）") }
+    if !password.is_empty() { success_body.push("\n加密：AES-256（只加密数据流，文件名可见）") }
+    .Some(CreatePlan {
+        args,
+        cwd,
+        secret,
+        target,
+        success_body,
+    })
+}
+
+priv fn complete_create(mut s: State, cwd: str, target: str, success_body: str, res: RunResult) needs { std.sys.Fs } fails { std.sys.IoError } {
+    s.dialog = .None
     if !res.ok {
+        s.status = "创建失败"
         show_result(mut s, "添加到压缩包失败", cli_error_text(res))
         return
     }
-    s.dialog = .None
-    load_local(mut s, s.local_dir.clone())?
-    let extras = ""
-    if !password.is_empty() { extras.push("，AES-256 加密") }
-    if split_mb > 0u64 { extras.push("，分卷 ${split_mb} MiB") }
-    s.status = "已创建 ${target}（${inputs.len()} 个项目，压缩级别 ${s.level}${extras}）"
+    load_local(mut s, cwd)?
+    s.status = "已创建 ${target}"
+    show_result(mut s, "创建完成", success_body)
+}
+
+/// Start a detached CLI job and return to the UI loop immediately. The child publishes an atomic
+/// status file when it exits; `PollCreate` reads it and presents the completion/error dialog.
+priv fn start_create(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let plan = match build_create_plan(mut s) {
+        .Some(value) => value,
+        .None => return,
+    }
+    s.create_seq += 1u64
+    let base = std.path.join(std.sys.temp_dir(), "bloodzip-job-${std.sys.Process.pid()}-${s.create_seq}")
+    s.pending_target = plan.target.clone()
+    s.pending_success = plan.success_body.clone()
+    s.pending_cwd = plan.cwd.clone()
+    s.pending_status_file = base.clone()
+    s.pending_status_file.push(".status")
+    s.pending_out_file = base.clone()
+    s.pending_out_file.push(".out")
+    s.pending_err_file = base.clone()
+    s.pending_err_file.push(".err")
+    if std.sys.Fs.exists(s.pending_status_file.clone())? { std.sys.Fs.remove(s.pending_status_file.clone())? }
+    if std.sys.Fs.exists(s.pending_out_file.clone())? { std.sys.Fs.remove(s.pending_out_file.clone())? }
+    if std.sys.Fs.exists(s.pending_err_file.clone())? { std.sys.Fs.remove(s.pending_err_file.clone())? }
+    let started = spawn_cli_password(
+        s.cli.clone(),
+        plan.args.clone(),
+        plan.cwd.clone(),
+        plan.secret.clone(),
+        s.pending_status_file.clone(),
+        s.pending_out_file.clone(),
+        s.pending_err_file.clone(),
+    )
+    if !started {
+        show_result(mut s, "添加到压缩包失败", "无法启动 bloodzip 子进程。")
+        return
+    }
+    s.create_frame = 0u64
+    s.dialog = .Progress
+    s.menu = 0u8
+    s.status = "正在创建压缩包…"
+    cmds.after(std.time.millis(100), Msg.PollCreate)
+}
+
+priv fn poll_create(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if s.dialog != .Progress { return }
+    let status_file = s.pending_status_file.clone()
+    if !std.sys.Fs.exists(status_file.clone())? {
+        s.create_frame += 1u64
+        s.status = "正在创建压缩包…"
+        cmds.after(std.time.millis(100), Msg.PollCreate)
+        return
+    }
+    let status_text = std.sys.Fs.read_text(status_file.clone()) catch { _ => "1".clone() }
+    let status_num = std.num.parse_u64(status_text.trim()) catch { _ => 1u64 }
+    let code: u8 = if status_num == 0u64 { 0u8 } else { 1u8 }
+    let out_text = if std.sys.Fs.exists(s.pending_out_file.clone())? {
+        std.sys.decode_utf8_lossy(std.sys.Fs.read(s.pending_out_file.clone())?)
+    } else {
+        "".clone()
+    }
+    let err_text = if std.sys.Fs.exists(s.pending_err_file.clone())? {
+        std.sys.decode_utf8_lossy(std.sys.Fs.read(s.pending_err_file.clone())?)
+    } else {
+        "".clone()
+    }
+    std.sys.Fs.remove(status_file) catch { _ => {} }
+    std.sys.Fs.remove(s.pending_out_file.clone()) catch { _ => {} }
+    std.sys.Fs.remove(s.pending_err_file.clone()) catch { _ => {} }
+    let res = RunResult { ok: code == 0u8, stdout: out_text, stderr: err_text, code }
+    complete_create(mut s, s.pending_cwd.clone(), s.pending_target.clone(), s.pending_success.clone(), res)?
+}
+
+/// Synchronous helper used by the GUI operation selftest; the window uses start_create/poll_create.
+priv fn run_create(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let plan = match build_create_plan(mut s) {
+        .Some(value) => value,
+        .None => return,
+    }
+    let res = run_cli_password(s.cli.clone(), plan.args.clone(), plan.cwd.clone(), plan.secret.clone())?
+    complete_create(mut s, plan.cwd, plan.target, plan.success_body, res)?
 }
 
 priv fn run_extract(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
@@ -1120,9 +1261,10 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.
         .ToggleOverwrite => s.overwrite = !s.overwrite
         .ToggleFlat => s.flat = !s.flat
         .ToggleOpenAfter => s.open_after = !s.open_after
+        .PollCreate => poll_create(mut s, mut cmds)?
         .ConfirmDialog => {
             match s.dialog {
-                .Add => run_create(mut s)?
+                .Add => start_create(mut s, mut cmds)?
                 .Extract => run_extract(mut s)?
                 .NewFolder => run_new_folder(mut s)?
                 .Rename => run_rename(mut s)?
@@ -1131,6 +1273,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.
                 .Info => s.dialog = .None
                 .About => s.dialog = .None
                 .Result => s.dialog = .None
+                .Progress => {}
                 .Password => {
                     let path = s.unlock_path.clone()
                     s.archive_password = s.unlock_password.clone()
@@ -1142,6 +1285,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.
             }
         }
         .CancelDialog => {
+            if s.dialog == .Progress { return }
             s.pending_paths = Vec.new<str>()
             s.pending_names = Vec.new<str>()
             s.unlock_password = ""
@@ -1327,6 +1471,14 @@ priv fn dialog_title(mut v: ui.View<Msg>, title: str) {
     v.row("titlebar", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, style: bar_st, align: .Center }, |mut v| {
         v.text_box("title", title, .Fill, .Fixed { pt: 22.0 }, title_st)
         v.button_box("close", "×", .Fixed { pt: 28.0 }, .Fixed { pt: 26.0 }, close_st, Msg.CancelDialog)
+    })
+}
+
+priv fn dialog_title_plain(mut v: ui.View<Msg>, title: str) {
+    let bar_st = v.style(ui.Style { bg: .Some(col(0xe8e8e8)), pad: ui.Insets { left: 14.0, top: 5.0, right: 14.0, bottom: 5.0 } })
+    let title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(col(0x1f1f1f)) })
+    v.row("titlebar", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, style: bar_st, align: .Center }, |mut v| {
+        v.text_box("title", title, .Fill, .Fixed { pt: 22.0 }, title_st)
     })
 }
 
@@ -1731,6 +1883,32 @@ priv fn draw_text_dialog(s: State, mut v: ui.View<Msg>, title: str, body: str, c
     })
 }
 
+priv fn draw_progress_dialog(s: State, mut v: ui.View<Msg>) {
+    let panel_st = panel_style(mut v)
+    let dots = match s.create_frame % 4u64 {
+        0u64 => ""
+        1u64 => "."
+        2u64 => ".."
+        _ => "..."
+    }
+    v.col("progress_panel", ui.Box { w: .Fixed { pt: 560.0 }, h: .Hug, style: panel_st }, |mut v| {
+        dialog_title_plain(mut v, "正在创建压缩包")
+        v.col("progress_body", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: body_style(mut v) }, |mut v| {
+            v.text_box("progress_msg", "请稍候，BloodZip 正在创建压缩包${dots}", .Fill, .Fixed { pt: 22.0 }, label_style(mut v))
+            v.text_box("progress_target", "目标：${s.pending_target}", .Fill, .Hug, note_style(mut v))
+            v.row("progress_bar", ui.Box { w: .Fill, h: .Fixed { pt: 10.0 }, gap: 3.0, align: .Center }, |mut v| {
+                for i in 0..18u64 {
+                    let active = ((s.create_frame + i) % 18u64) < 4u64
+                    let bg = if active { col(0x0078d7) } else { col(0xd8d8d8) }
+                    let seg_st = v.style(ui.Style { bg: .Some(bg), radius: 2.0 })
+                    v.rect("seg-${i}", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 }, style: seg_st })
+                }
+            })
+            v.text_box("progress_note", "完成后会显示结果提示；进度对话框期间请勿关闭应用。", .Fill, .Hug, note_style(mut v))
+        })
+    })
+}
+
 priv fn draw_options_dialog(s: State, mut v: ui.View<Msg>) {
     let panel_st = panel_style(mut v)
     v.col("options_panel", ui.Box { w: .Fixed { pt: 560.0 }, h: .Hug, style: panel_st }, |mut v| {
@@ -1770,12 +1948,17 @@ priv fn draw_dialog_overlay(s: State, mut v: ui.View<Msg>) {
         radius: 0.0,
     })
     v.stack("dialog_overlay", ui.Box { w: .Fill, h: .Fill, style: overlay_st }, |mut v| {
-        v.button_box("scrim", "", .Fill, .Fill, scrim_st, Msg.CancelDialog)
+        if s.dialog == .Progress {
+            v.rect("scrim", ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+        } else {
+            v.button_box("scrim", "", .Fill, .Fill, scrim_st, Msg.CancelDialog)
+        }
         v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
             match s.dialog {
                 .Add => draw_add_dialog(s, mut v),
                 .Extract => draw_extract_dialog(s, mut v),
                 .Password => draw_password_dialog(s, mut v),
+                .Progress => draw_progress_dialog(s, mut v),
                 .NewFolder => draw_name_dialog(s, mut v, "新建文件夹", "文件夹名称：", "创建"),
                 .Rename => draw_name_dialog(s, mut v, "重命名", "新名称：", "重命名"),
                 .ConfirmDelete => draw_confirm_delete(s, mut v),
@@ -1895,6 +2078,11 @@ priv fn apply_startup_state(mut s: State) needs { std.sys.Env } {
         s.dialog = .About
     } else if state == "result" {
         show_result(mut s, "示例消息", "校验通过\n\n这是 BloodZip 操作使用的消息对话框。")
+    } else if state == "progress" {
+        s.pending_target = std.path.join(s.local_dir.clone(), "archive.7z")
+        s.create_frame = 2u64
+        s.dialog = .Progress
+        s.status = "正在创建压缩包…"
     } else if state == "menu-file" {
         s.menu = 1u8
     } else if state == "menu-edit" {
@@ -1992,7 +2180,7 @@ priv fn initial_state() -> State needs { std.sys.Fs, std.sys.Process, std.sys.En
     s
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     if env_var("BLOODZIP_GUI_SELFTEST") == "1" {
         return selftest_ops(std.os.args())
     }

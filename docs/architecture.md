@@ -181,6 +181,12 @@ checks but corrupts the following compressed/Copy stream is reported as `WrongPa
 - Add/Extract/Test run the sibling BloodZip CLI with argv arrays (no shell). The GUI never calls
   7-Zip. Its own selftest drives the same state-machine operations and checks created/extracted
   bytes and folder lifecycle.
+- Confirming Add now starts the CLI detached (stdout/stderr redirected to temporary files and an
+  internal `--status-file=PATH` argument requested), stores no linear process handle in UI state,
+  and returns to the event loop. `Cmds.after` polls the atomic status file every 100 ms, animates a
+  progress bar, then consumes the output files and shows a **创建完成** or failure result dialog.
+  The hidden status option is implemented in `main()` so every CLI failure path still publishes
+  `1`; success publishes `0`. Other GUI operations remain synchronous.
 - The Add dialog can set a split size for every format and a 7z password. When the CLI reports that an archive needs a
   password, the GUI opens a password dialog and retries. Child processes receive the password via
   `BLOODZIP_PASSWORD` in their environment, not in argv. `--add-to-archive PATH...` starts the GUI

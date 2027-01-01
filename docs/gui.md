@@ -19,7 +19,7 @@ group spans the first 28 pt and the 文件 button starts at 28 pt from the windo
 | ![Archive view](screenshots/archive-view.png) | ![Extract dialog](screenshots/extract-dialog.png) |
 | ![File menu](screenshots/file-menu.png) | ![Add to archive dialog](screenshots/add-dialog.png) |
 | ![Password dialog](screenshots/password-dialog.png) | ![Options dialog](screenshots/options-dialog.png) |
-| ![About dialog](screenshots/about-dialog.png) | |
+| ![Progress dialog](screenshots/progress-dialog.png) | ![About dialog](screenshots/about-dialog.png) |
 
 All screenshots are real offscreen Metal renders of `BloodZip.app`, generated with Blood UI's
 `--headless-render <png> --frames 2` support, not mockups.
@@ -38,6 +38,12 @@ All screenshots are real offscreen Metal renders of `BloodZip.app`, generated wi
   (0 = no split; minimum 64 KiB when given to the CLI). For 7z, the dialog also accepts an optional
   AES-256 password. Selected rows are added; with no selection the whole current folder is added.
   Archive creation goes through the BloodZip CLI.
+- **Creation progress and completion**: after pressing 添加 the dialog switches to a responsive
+  progress panel with an animated bar, target path and running status. BloodZip starts the CLI as
+  a detached background process, redirects its output to temporary files and polls an atomic
+  completion-status file. When it finishes, a **创建完成** result dialog lists the output path,
+  item count, format, compression level, split-volume size and encryption note (or shows the error
+  on failure). The progress panel cannot be dismissed by clicking its backdrop or pressing Esc.
 - **加密归档**: opening a password-protected 7z shows a password dialog. The password is used for
   the list, test and extract actions of that archive during the current GUI session and is never
   written to disk. A wrong password opens the password dialog again. The password fields (Add
@@ -89,8 +95,10 @@ no modal dialog or menu is open.
   never shell out to 7-Zip.
 - The CLI's parallel archive paths use all available CPU cores by default: 7z LZMA2, ZIP entries,
   TAR packing/CRC, multi-block XZ and multi-member gzip compression (gzip decompression remains
-  sequential). GUI archive operations benefit from the same paths. The GUI still waits
-  synchronously for the child process and has no background job queue.
+  sequential). GUI archive operations benefit from the same paths. Add-to-archive creation is
+  asynchronous (detached CLI, redirected output files and a polled completion marker) so the
+  progress panel animates while the child runs. Other actions still wait synchronously for their
+  CLI process, and there is no general background job queue.
 - `l --json` is a small machine-readable archive listing mode added to the CLI for the GUI. It
   returns name, size, directory flag and CRC for each member.
 - All GUI operations are synchronous while the CLI runs. The window is unresponsive during a long
@@ -132,10 +140,11 @@ Build the macOS app and its screenshots/test prerequisites with:
 The GUI test does two things:
 
 1. Runs the GUI's operation-level state machine without a window
-   (`BLOODZIP_GUI_SELFTEST=1`): creates 7z/ZIP/TAR/XZ/gzip archives, creates a `.001` split volume
-   for every format and reopens/tests it, creates an encrypted 7z with a split volume, exercises the
-   password prompt (correct and wrong password), extracts, tests CRCs, compares bytes after
-   extraction, creates/renames/deletes a folder.
+   (`BLOODZIP_GUI_SELFTEST=1`): creates 7z/ZIP/TAR/XZ/gzip archives, drives the real asynchronous
+   create path (progress state, detached CLI, status-file polling, completion dialog), creates a
+   `.001` split volume for every format and reopens/tests it, creates an encrypted 7z with a split
+   volume, exercises the password prompt (correct and wrong password), extracts, tests CRCs,
+   compares bytes after extraction, creates/renames/deletes a folder.
 2. Launches the packaged arm64 GUI with `--headless-render` for the main view, archive view,
    extract dialog and File menu and verifies that non-trivial PNGs are written.
 

@@ -1,6 +1,6 @@
 Package {
     name: "bloodzip"
-    version: "0.4.0"
+    version: "0.5.0"
     entry: "bloodzip.main"
     deps: [Dep { name: "xz", source: .Path { path: "../vendor/xz" } }, Dep { name: "zip", source: .Path { path: "../vendor/zip" } }, Dep { name: "tar", source: .Path { path: "../vendor/tar" } }]
 }

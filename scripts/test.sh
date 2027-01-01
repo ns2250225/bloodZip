@@ -43,13 +43,27 @@ done > "$IN/big.txt"
 printf '\000\001\002\003\004\005\006\007' > "$IN/raw.bin"
 
 "$BIN" --version > "$TMP/version.txt"
-grep 'BloodZip 0.4.0' "$TMP/version.txt" >/dev/null
+grep 'BloodZip 0.5.0' "$TMP/version.txt" >/dev/null
 ok "prints version"
 "$BIN" --help > "$TMP/help.txt" 2>&1
 grep 'bloodzip a ARCHIVE' "$TMP/help.txt" >/dev/null
 ok "prints help"
 
 cd "$IN"
+
+STATUS="$TMP/create.status"
+"$BIN" a "$TMP/status-create.7z" hello.txt --status-file="$STATUS" -y >/dev/null
+if [ "$(cat "$STATUS" 2>/dev/null)" != "0" ]; then
+  fail "status-file did not report a successful creation"
+fi
+rm -f "$STATUS" "$TMP/status-create.7z"
+if "$BIN" a "$TMP/status-fail.7z" "$TMP/missing-input" --status-file="$STATUS" >/dev/null 2>&1; then
+  fail "status-file failure fixture unexpectedly succeeded"
+fi
+if [ "$(cat "$STATUS" 2>/dev/null)" != "1" ]; then
+  fail "status-file did not report a failed creation"
+fi
+ok "hidden status-file option reports create success and failure for GUI jobs"
 
 for level in 6 0; do
   ARC="$TMP/roundtrip-$level.7z"

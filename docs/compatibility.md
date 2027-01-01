@@ -2,7 +2,7 @@
 
 ## Feature matrix
 
-| Capability | bloodZip 0.4.0 | Notes |
+| Capability | bloodZip 0.5.0 | Notes |
 |---|---|---|
 | Create `.7z` | Yes | Plain header, one solid folder, LZMA2 for `-mx=1..9`, Copy for `-mx=0`; optional AES-256 data encryption and `.001` split volumes |
 | Multi-threaded 7z compression/decoding | Yes | LZMA2 input is split into independent dictionary-reset segments; Blood task pool compresses/decodes in parallel. `BLOOD_THREADS=N` limits the pool. Archives remain one 7z folder |
@@ -31,6 +31,7 @@
 | 7-Zip File Manager-style GUI | Yes | macOS universal app tested live; Windows GUI cross-built; Linux GUI built natively in GitHub Actions with wgpu-native and bundled in the release archive |
 | In-window menus, toolbar, address bar, file/archive list | Yes | Blood UI; selection, navigation, archive virtual folders |
 | GUI Add / Extract / Test / New Folder / Rename / Delete / Info / Options | Yes | Calls the verified BloodZip CLI or filesystem primitives |
+| GUI create progress and completion feedback | Yes | 添加 starts a detached CLI with temporary output files and a status marker, animates a responsive progress dialog, then shows a 创建完成/error result dialog; selftest drives the async path |
 | GUI drag/drop, copy/move, favorites, tabs, Ctrl-click multi-select, in-window right-click popup | No | See [gui.md](gui.md) |
 | OS right-click integration | Partial | macOS Finder Services installed/tested; Windows classic registry verbs packaged; Linux Nautilus/Dolphin/Nemo helpers packaged |
 | RAR, ISO, ZIP encryption, Unix permissions, xattrs, ACLs | No | Outside this implementation |
@@ -72,7 +73,7 @@ The official macOS arm64 `7zz` binary from the 26.07 release was used as an orac
 
 ## Safety checks in the automated suite
 
-`scripts/test.sh` performs 61 checks on the full local fixture set:
+`scripts/test.sh` performs 62 checks on the full local fixture set:
 
 - Corrupting a packed byte makes `bloodzip t` fail; the test expects a non-zero exit.
 - Official `BCJ` (all eight supported architectures) and `Delta` filter chains with LZMA2
@@ -100,6 +101,9 @@ The official macOS arm64 `7zz` binary from the 26.07 release was used as an orac
   `-y`, and removes stale higher-numbered parts after a `-y` rewrite with a different size.
 - Password options are rejected for non-7z output and leave no file behind (split volumes are
   supported for every format now).
+- Creating with the hidden `--status-file=PATH` option reports `0` on success and `1` on failure;
+  the GUI selftest uses this to drive the detached create job, progress state and completion
+  dialog.
 - The official `7zz` oracle is optional in the script; when unavailable, only the checks
   that invoke it are skipped.
 
@@ -112,8 +116,8 @@ FIPS-197 encryption/decryption vector.
 
 | Platform | Artifact | Build path | Runtime validation |
 |---|---|---|---|
-| macOS 15+ arm64 | `dist/bloodzip-macos-arm64` | Native Blood + Homebrew Clang 22 | Built and exercised with the 61-check suite on this Mac |
-| macOS 15+ x86-64 | `dist/bloodzip-macos-x64` | Blood `macos-x64` target + Homebrew Clang 22 | Exercised with the 61-check suite under Rosetta 2 on this Mac |
+| macOS 15+ arm64 | `dist/bloodzip-macos-arm64` | Native Blood + Homebrew Clang 22 | Built and exercised with the 62-check suite on this Mac |
+| macOS 15+ x86-64 | `dist/bloodzip-macos-x64` | Blood `macos-x64` target + Homebrew Clang 22 | Exercised with the 62-check suite under Rosetta 2 on this Mac |
 | Linux x86-64 (glibc 2.27+) | `dist/bloodzip-linux-x64`, `dist/bloodzip-gui-linux-x64` | Blood target `linux-x64`; GUI built in Actions with Clang 19 + wgpu-native v29 | The Actions `linux` job runs the CLI test suite (the Windows-fixture BCJ branch is skipped there) and the GUI operation selftest; desktop menus were not loaded in a full desktop session |
 | Windows 10+ x86-64 | `dist/bloodzip-windows-x64.exe`, `dist/bloodzip-gui-windows-x64.exe` | Blood target `windows-x64` + blood-zig + Zig 0.17.1 (MinGW-w64 ABI) | Built in Actions; PE structure checked; not run on Windows |
 | macOS universal GUI | `dist/BloodZip.app` | Blood UI + Arm64/x86-64 lipo | Offscreen Metal renders on both slices, GUI operation selftest, live window launch; ad-hoc signed |
@@ -142,8 +146,9 @@ Structural results from `scripts/verify-artifacts.sh`:
 ## GUI and shell integration verification
 
 - `scripts/test-gui.sh` drives the GUI state machine without a window: it creates 7z, ZIP, TAR, XZ
-  and gzip archives, creates `.001` split archives for all five formats, creates an encrypted split
-  7z, verifies both its correct- and wrong-password flows, extracts and compares files, checks the
+  and gzip archives, drives the asynchronous create path (progress state, detached CLI, status
+  polling and completion dialog), creates `.001` split archives for all five formats, creates an
+  encrypted split 7z, verifies both its correct- and wrong-password flows, extracts and compares files, checks the
   CLI's Test result, then creates, renames and deletes a folder. All operations passed with the
   packaged Blood binaries.
 - The packaged universal `BloodZip.app` rendered six real UI states offscreen through Metal:
