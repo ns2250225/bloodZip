@@ -57,8 +57,9 @@ try {
     if ($Action -eq 'ExtractHere') {
         Invoke-ExtractWithPrompt -Archive $Path -Destination $parent
     } elseif ($Action -eq 'ExtractToFolder') {
-        if ($item.Name -match '(?i)\.7z\.\d{3,}$') {
-            $base = $item.Name -replace '(?i)\.7z\.\d{3,}$', ''
+        if ($item.Name -match '\.\d{3,}$') {
+            $base = $item.Name -replace '\.\d{3,}$', ''
+            $base = [IO.Path]::GetFileNameWithoutExtension($base)
         } else {
             $base = [IO.Path]::GetFileNameWithoutExtension($item.Name)
         }

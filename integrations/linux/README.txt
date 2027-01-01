@@ -38,13 +38,14 @@ File-manager entry points:
   * GNOME Files (Nautilus): right-click > Scripts > "BloodZip - Extract Here" etc.
   * KDE Dolphin: right-click > BloodZip > Extract Here / Extract to Folder / Compress to 7z / ZIP
   * Nemo: right-click > Extract Here with BloodZip / Compress to 7z with BloodZip
-  * Split 7z volumes: right-click Extract Here / Extract to Folder on a .7z.001 file (Dolphin
-    also accepts generic binary MIME files such as later parts). BloodZip locates .001 and
-    joins the complete .7z.001, .7z.002, ... set before extracting.
+  * Split volumes: right-click Extract Here / Extract to Folder on a .001 file for any
+    supported archive (.zip.001, .tar.gz.001, .xz.001, .gz.001 and .7z.001; Dolphin also
+    accepts generic binary MIME files such as later parts). BloodZip locates .001 and joins
+    the complete .001, .002, ... set before extracting.
   * Add to Archive (when the GUI is installed): "BloodZip - 添加到压缩包…" in Nautilus,
     BloodZip > "添加到压缩包…" in Dolphin, or "添加到压缩包… (BloodZip)" in Nemo.
     It opens the GUI Add dialog with the selected items, where the archive format,
-    optional 7z AES-256 password and split volume size (MiB) can be chosen.
+    optional 7z AES-256 password and split volume size (MiB, any format) can be chosen.
 
 The menu scripts call the bundled CLI and never shell out to 7-Zip.
 
@@ -61,10 +62,13 @@ Notes and limitations
     passes -y.
   * The GUI uses one synchronous worker and supports 7z/ZIP/TAR/XZ/gzip. Archive
     update/delete inside an existing archive, RAR and ISO are not implemented.
-  * Password encryption and split volumes apply to 7z archives. AES-256 encrypts the
-    file data; the 7z header stays plain so member names remain visible. Split archives
-    use .7z.001, .7z.002, ... and are opened from the first volume. The CLI reads
-    encrypted archives with -pPASSWORD or the BLOODZIP_PASSWORD environment variable.
+  * Password encryption is 7z-only. AES-256 encrypts the file data; the 7z header stays
+    plain so member names remain visible. Split archives work for every format (7z, ZIP,
+    TAR, XZ, gzip) and use .001, .002, ... suffixes. The CLI reads encrypted archives with
+    -pPASSWORD or the BLOODZIP_PASSWORD environment variable.
+  * Default parallel paths: 7z LZMA2, ZIP entries, TAR packing/CRC, multi-block XZ and
+    multi-member gzip compression. Gzip decompression and TAR file writes stay sequential.
+    BLOOD_THREADS=N limits the task pool.
   * If Vulkan initialization fails, run the CLI or install/enable a Vulkan driver.
     Mesa's software Vulkan driver (lavapipe) is sufficient for headless rendering.
 

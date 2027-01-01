@@ -6,7 +6,7 @@
 
 **bloodZip** 是用 [Blood](https://github.com/anomalyco/blood) 编写的原生归档工具、中文图形界面和系统右键集成。7z 容器读写、命令行、GUI 状态与布局均为 Blood 源码实现；不包装、不链接 7-Zip 的 C++ 引擎。官方 7-Zip 仅作为格式互操作与性能测试的对照程序。
 
-> **0.3.0 范围说明**：bloodZip 是可用的核心功能版，不是完整 7-Zip 的逐行移植或功能对等替代品。它支持 7z、ZIP、TAR、XZ、gzip 的常用创建、列表、测试和解压路径，并在 7z 中支持 AES-256 数据加密和 `.001` 分卷；但仍有 BCJ2、PPMd、RAR/CAB/ISO、加密头写入和恢复记录等功能未实现。详见[已知限制](#已知限制)。
+> **0.4.0 范围说明**：bloodZip 是可用的核心功能版，不是完整 7-Zip 的逐行移植或功能对等替代品。它支持 7z、ZIP、TAR、XZ、gzip 的常用创建、列表、测试和解压路径；所有格式都支持 `.001` 分卷与分卷识别解压，7z、ZIP、TAR、XZ、gzip 都有默认并行的打包/编解码阶段（gzip 解压仍为顺序）；7z 另支持 AES-256 数据加密。BCJ2、PPMd、RAR/CAB/ISO、加密头写入和恢复记录等仍未实现。详见[已知限制](#已知限制)。
 
 ![bloodZip 中文图形界面](docs/screenshots/main-window.png)
 
@@ -26,7 +26,7 @@
 
 下面是在本机对同一份 7z 语料做的实测，不是估算。测试日期为 **2027-01-02**，详细结果和复现命令见 [docs/benchmark.md](docs/benchmark.md)。
 
-以下性能数据采集自 bloodZip **0.2.0**；0.3.0 的 7z 默认压缩/解压路径沿用同一实现，但没有重新运行这份基准。
+以下性能数据采集自 bloodZip **0.2.0**；0.3.0 和 0.4.0 的 7z 默认压缩/解压路径沿用同一实现，但没有重新运行这份基准。0.4.0 新增的 ZIP/XZ/TAR/gzip 并行路径和全格式分卷不在该 7z 基准内。
 
 **测试环境**
 
@@ -70,10 +70,11 @@ bloodZip 0.2.0 默认使用全部 8 个逻辑核心并行压缩和解码。7-Zip
 ### 命令行（`bloodzip`）
 
 - **7z 创建**：单固实块 LZMA2（`-mx=0` 为 Copy）、`-mx=0..9`、多子流 CRC32、UTF-16LE 名称、FILETIME、WinAttributes、空文件和空目录。
-- **7z 加密与分卷**：可选 AES-256-CBC 数据加密（7zAES 编码器；密码转为 UTF-16LE，使用 SHA-256 迭代 KDF，cycles=19、16 字节随机 salt/IV）；`-pPASSWORD`、`--password=PASSWORD` 或 `BLOODZIP_PASSWORD` 环境变量。`-vSIZE` 生成 `.7z.001`、`.7z.002`… 分卷；读取 `.7z.001` 或任何编号卷（如 `.7z.002`）时会自动定位并从 `.001` 开始按序拼接所有卷。只加密数据流，7z header 保持明文，因此**文件名和目录名可见**。可与官方 7-Zip 双向互操作，加密与分卷可叠加。当前这些选项仅支持 7z。
+- **7z 加密**：可选 AES-256-CBC 数据加密（7zAES 编码器；密码转为 UTF-16LE，使用 SHA-256 迭代 KDF，cycles=19、16 字节随机 salt/IV）；`-pPASSWORD`、`--password=PASSWORD` 或 `BLOODZIP_PASSWORD` 环境变量。只加密数据流，7z header 保持明文，因此**文件名和目录名可见**。可与官方 7-Zip 双向互操作，加密与分卷可叠加。加密目前仅支持 7z。
+- **分卷（所有格式）**：`-vSIZE` 把完整归档切成 `name.7z.001`、`name.zip.001`、`name.tar.001`、`name.xz.001`、`name.gz.001` 等编号卷（也可用于 `.tar.gz` 命名），不会写出未分卷的基文件。读取 `.001` 或任意后续编号卷时自动定位并从 `.001` 开始按序拼接。`-y` 重写会清理旧的多余分卷；加密和分卷可叠加。当前分卷在完整归档生成后按固定字节数切分，读取时整组载入内存。
 - **7z 读取**：明文头、压缩头以及官方 `-mhe=on` 生成的加密头；Copy、LZMA1、LZMA2、Deflate、Delta、8 种简单 BCJ（x86、ARM、ARMThumb、ARM64、PPC、IA64、SPARC、RISC-V）和 AES-256 解码；校验所有已定义 CRC。本软件写入的 header 始终是明文，不创建加密头。
-- **多线程**：7z LZMA2 压缩/解码默认使用全部可用 CPU 核心；`BLOOD_THREADS=N` 可限制任务池宽度。归档仍是单个 7z 文件夹/固实流，兼容官方 7-Zip 读取。
-- **其他格式**：纯 Blood 的 ZIP（含 ZIP64）、TAR（USTAR/PAX/GNU）和 XZ；gzip 使用 Blood 标准库。支持创建、列表、测试和解压。
+- **默认多线程**：7z LZMA2 压缩/分段解码、ZIP 条目压缩/解码、TAR 成员打包与 CRC 校验、XZ 多块压缩/多块解码（失败自动回退顺序解码）、gzip 多成员压缩均自动使用 Blood 任务池。`BLOOD_THREADS=N` 限制线程数；gzip 解压受 DEFLATE/成员流格式限制仍为顺序；TAR 只有打包和校验阶段可并行，文件落盘仍顺序。
+- **其他格式**：纯 Blood 的 ZIP（含 ZIP64）、TAR（USTAR/PAX/GNU）和 XZ；gzip 使用 Blood 标准库。支持创建、列表、测试、解压和分卷。ZIP 使用并行条目压缩/解码；XZ 使用多块并行压缩（磁盘上的 XZ 归档在同一多块容器中），读取时按 XZ 索引并行解码多块；gzip 压缩输出为多个标准 gzip 成员串接，官方 gzip/7-Zip 均可读取。
 - **安全行为**：默认拒绝覆盖已有输出；解压拒绝路径穿越、绝对路径和符号链接目录逃逸；拒绝归档符号链接输入。
 
 ### 中文图形界面（`bloodZip` / `BloodZip.app`）
@@ -82,7 +83,7 @@ bloodZip 0.2.0 默认使用全部 8 个逻辑核心并行压缩和解码。7-Zip
 
 - 7-Zip File Manager 风格布局：`文件 / 编辑 / 视图 / 工具 / 帮助` 菜单、`添加 / 解压 / 测试 / 新建文件夹 / 删除 / 信息 / 上级 / 刷新` 工具栏、可编辑地址栏、`名称 / 大小 / 类型 / 修改时间` 列表和状态栏。
 - 浏览本地目录；打开 7z/ZIP/TAR/XZ/gzip 归档；在归档内进入/返回虚拟目录。
-- **添加到压缩包**（7z/ZIP/TAR/XZ/GZ、压缩级别 0–9、显示参与项目数；7z 可设置密码与 MiB 分卷大小）、**解压**（目标路径、覆盖、取消目录层级、完成后打开目标目录）、**测试压缩包**、**新建文件夹**、**重命名**、**删除确认**、**详细信息**、**选项**、**关于**。
+- **添加到压缩包**（7z/ZIP/TAR/XZ/GZ、压缩级别 0–9、显示参与项目数；所有格式可设置 MiB 分卷大小，7z 可额外设置密码）、**解压**（目标路径、覆盖、取消目录层级、完成后打开目标目录）、**测试压缩包**、**新建文件夹**、**重命名**、**删除确认**、**详细信息**、**选项**、**关于**。
 - **加密归档**：打开加密的 7z 时 GUI 显示密码输入对话框；正确密码用于本次会话的列表、测试和解压，错误密码会再次提示。密码不写入磁盘；密码输入框为明文显示，没有掩码。
 - 支持全选、取消选择、反向选择和 Cmd/Ctrl 快捷键。
 - 界面固定为简体中文；macOS 应用程序菜单也中文化。macOS 使用透明标题栏与全尺寸内容视图，GUI 预留 28 pt 标题栏安全区，菜单栏位于其下，不会与关闭/最小化/最大化按钮重叠。
@@ -153,10 +154,12 @@ bloodzip a backup.7z notes.txt 资料/ -mx=6
 # 7z AES-256 加密（只加密数据，文件名仍可见）
 bloodzip a secret.7z 资料/ -p'你的密码'
 
-# 7z 分卷（最小 64 KiB，生成 secret.7z.001、.002…）
-bloodzip a secret.7z 资料/ -v64m
+# 分卷（所有格式；最小 64 KiB，生成带 .001、.002… 后缀的编号卷）
+bloodzip a backup.7z 资料/ -v64m
+bloodzip a site.zip site/ -v64m
+bloodzip a disk.img.xz disk.img -v64m
 
-# 可选：限制并行线程数（默认使用全部可用核心）
+# 可选：限制任务池线程数（默认使用全部可用核心）
 BLOOD_THREADS=4 bloodzip a backup.7z notes.txt 资料/ -mx=6
 
 # 列表、完整性测试、解压
@@ -181,9 +184,9 @@ bloodzip a disk.img.gz disk.img
 
 `-y` 会允许覆盖已有输出；不传时默认拒绝覆盖。更多选项运行 `bloodzip --help`。GUI 中对应操作使用“添加”“解压”“测试压缩包”等中文菜单和对话框。
 
-右键菜单的“添加到压缩包…”入口会打开 GUI 的添加对话框并预选传入的项目，可在其中设置压缩包名、格式、7z 密码和分卷大小。由于还没有掩码密码输入控件，GUI 的密码框以明文显示，请注意周围环境。
+默认并行路径包括 7z LZMA2、ZIP 条目、XZ 多块和 gzip 多成员压缩；gzip 解压仍为顺序处理。右键菜单的“添加到压缩包…”入口会打开 GUI 的添加对话框并预选传入的项目，可在其中设置压缩包名、格式、任意格式的分卷大小和 7z 密码。由于还没有掩码密码输入控件，GUI 的密码框以明文显示，请注意周围环境。
 
-**分卷自动识别解压**：选中 `.7z.001` 分卷（macOS 与命令行也支持 `.7z.002` 等后续编号卷）后，右键的 **Extract Here / Extract to Folder（解压到当前文件夹/同名文件夹）**会交给 BloodZip 自动识别并从第一卷拼接解压，无需手动改名或先合并。macOS Finder Services 通过 `public.data` 接收 `.7z.NNN` 文件并由 `IsArchive` 识别；Windows 为 `.001` 注册解压动词，PowerShell helper 同时修正以分卷名为目标文件夹名的推导；Linux 的 Nautilus/Dolphin/Nemo helper 也识别 `.7z.NNN` 分卷。Linux 的 Nemo 菜单按 `.001` 扩展名匹配，Dolphin 额外匹配 `application/octet-stream`。
+**分卷自动识别解压**：所有支持格式都能使用编号分卷，例如 `.zip.001`、`.tar.gz.001`、`.xz.001`、`.gz.001` 和 `.7z.001`。选中 `.001` 分卷（CLI、GUI 与 macOS Finder Services 也支持 `.002` 等后续编号卷）后，右键的 **Extract Here / Extract to Folder（解压到当前文件夹/同名文件夹）**会交给 BloodZip 自动识别归档格式并从第一卷拼接解压，无需手动改名或先合并。macOS Finder Services 通过 `public.data` 接收编号卷文件并由 `IsArchive` 识别；Windows 为 `.001` 注册解压动词，PowerShell helper 按归档格式推导目标文件夹名；Linux 的 Nautilus/Dolphin/Nemo helper 也识别任意受支持归档的编号卷。Linux 的 Nemo 菜单按 `.001` 扩展名匹配，Dolphin 额外匹配 `application/octet-stream`。
 
 如果解压目标位置已有同名文件，右键解压会先弹出**是否覆盖**确认（macOS 为“覆盖/不覆盖”按钮，Windows 为 Yes/No，Linux 通过 zenity/kdialog/yad）。只有确认覆盖后才会带 `-y` 重试；选择不覆盖会停止解压并保留现有文件。创建新压缩包不会静默覆盖已有输出。
 
@@ -209,7 +212,7 @@ bloodzip a disk.img.gz disk.img
 | 触发 | 行为 |
 |---|---|
 | 推送到 `main` | 构建并测试三平台；更新滚动预发布 `continuous`（不覆盖正式版本） |
-| 推送 `v*` 标签（如 `v0.3.0`） | 构建并测试三平台；创建/更新对应的正式 GitHub Release |
+| 推送 `v*` 标签（如 `v0.4.0`） | 构建并测试三平台；创建/更新对应的正式 GitHub Release |
 | Pull Request | 只构建和测试，不发布 |
 | 手动 `workflow_dispatch` | 构建并按当前分支发布滚动预发布 |
 
@@ -232,11 +235,11 @@ bloodzip a disk.img.gz disk.img
 ### 发布新版本
 
 ```sh
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
-若存在 `docs/release-notes/v0.3.0.md`，工作流会把它作为 Release 说明；否则使用 GitHub 自动生成的说明。滚动构建使用标签 `continuous`，标记为 prerelease。
+若存在 `docs/release-notes/v0.4.0.md`，工作流会把它作为 Release 说明；否则使用 GitHub 自动生成的说明。滚动构建使用标签 `continuous`，标记为 prerelease。
 
 ### 本机构建
 
@@ -256,20 +259,20 @@ Linux 与 Windows 的构建步骤见工作流；也可以直接运行 `scripts/c
 
 ## 验证
 
-- **CLI 回归**：本机完整 **56 项**通过，覆盖 7z 0/6 级、Copy/LZMA/LZMA2/Deflate、8 种 BCJ、Delta、ZIP/TAR/XZ/gzip、官方 7-Zip 互操作、AES-256 加密创建/读取、错误密码与缺失密码、`BLOODZIP_PASSWORD`、加密头读取、分卷与加密分卷、官方 7-Zip 分卷、损坏归档、路径穿越和符号链接安全，以及 >3 MiB 并行 LZMA2 归档的往返/官方 7-Zip 校验。GitHub Actions 的 macOS/Linux job 运行同一脚本的 **47 项**：其中 9 项 BCJ/Delta 解码测试以 Windows 交叉产物作为测试夹具，只在构建了该产物的本机工作区执行，CI 中自动跳过；另有 12 项 Blood 原生测试在 CI 中通过。
+- **CLI 回归**：本机完整 **61 项**通过，覆盖 7z 0/6 级、Copy/LZMA/LZMA2/Deflate、8 种 BCJ、Delta、ZIP/TAR/XZ/gzip、官方 7-Zip 互操作、AES-256 加密创建/读取、错误密码与缺失密码、`BLOODZIP_PASSWORD`、加密头读取、分卷与加密分卷、官方 7-Zip 分卷、损坏归档、路径穿越和符号链接安全，以及 >3 MiB 并行 LZMA2 归档；另含多块 XZ 并行压缩/解码、多成员 gzip 压缩、ZIP/TAR 并行条目往返，以及 ZIP/TAR/XZ/gzip 四种格式的分卷创建和从 `.002` 解压比较。GitHub Actions 的 macOS/Linux job 运行同一脚本的 **52 项**：其中 9 项 BCJ/Delta 解码测试以 Windows 交叉产物作为测试夹具，只在构建了该产物的本机工作区执行，CI 中自动跳过；另有 12 项 Blood 原生测试在 CI 中通过。
 - **Blood 原生测试**：12 项通过（含 AES-256 FIPS-197 测试向量）。
-- **GUI 操作自测**：通过 GUI 状态机实际创建 7z/ZIP/TAR/XZ/gzip、加密与分卷 7z，验证 7z 密码打开流程、错误密码拒绝、解压、CRC 测试、内容比对、新建/重命名/删除文件夹。
+- **GUI 操作自测**：通过 GUI 状态机实际创建 7z/ZIP/TAR/XZ/gzip、所有格式的 `.001` 分卷、加密分卷 7z，验证分卷打开/测试、7z 密码打开流程、错误密码拒绝、解压、CRC 测试、内容比对、新建/重命名/删除文件夹。
 - **GUI 真实窗口**：macOS 实窗确认标题栏安全区和中文菜单无重叠；Finder Services 六个动作经 `NSPerformService` 实际触发。
 - **渲染**：macOS arm64/x86-64 的离屏 Metal 渲染通过；GitHub Actions 的 Linux job 也用 wgpu-native Vulkan 和 Mesa lavapipe 通过了主界面离屏渲染（2240×1440 PNG）。macOS 截图位于 [docs/screenshots/](docs/screenshots/)。
 - **性能**：见[性能对比](#与官方-7-zip-的性能对比)，复现脚本为 [scripts/benchmark.py](scripts/benchmark.py)，原始数据为 [docs/benchmark.json](docs/benchmark.json)。
 
 ## 已知限制
 
-- **归档引擎**：7z 支持 AES-256 数据加密与 `.001` 分卷；不支持 BCJ2 写入/读取、PPMd、RAR、CAB、ISO、NSIS、UDF、WIM、恢复记录、归档内更新/删除，也不写入加密头；对未知编码器报错而不是猜测解码。
-- **加密与分卷边界**：加密和分卷选项仅适用于 7z。AES-256 只加密数据流，7z header 未加密，**文件名和目录名仍然可见**；可以读取官方 7-Zip 的 `-mhe=on` 加密头，但本软件不创建加密头。没有密码验证 MAC，错误密码通过解码/CRC 失败发现。AES-256-CBC 与 7z KDF 是本项目纯 Blood 实现，已用 FIPS-197 向量和官方 7-Zip 双向互操作验证，但尚未经过独立密码学审计。GUI 和 Add 对话框的密码框为明文显示；CLI `-p` 会把密码放在进程参数中，建议用 GUI 或环境变量传递。分卷是整包生成后按固定字节数切分，读取时按 `.001`、`.002` 顺序全部载入内存；不支持从中间卷恢复、跨卷并行或分卷写入磁盘的流式处理。
+- **归档引擎**：所有格式都支持 `.001` 分卷；7z 另外支持 AES-256 数据加密。ZIP/TAR/XZ/gzip 不支持加密；仍不支持 BCJ2 写入/读取、PPMd、RAR、CAB、ISO、NSIS、UDF、WIM、恢复记录、归档内更新/删除，也不写入加密头；对未知编码器报错而不是猜测解码。
+- **加密与分卷边界**：加密目前仅支持 7z；分卷支持 7z/ZIP/TAR/XZ/gzip。AES-256 只加密数据流，7z header 未加密，**文件名和目录名仍然可见**；可以读取官方 7-Zip 的 `-mhe=on` 加密头，但本软件不创建加密头。没有密码验证 MAC，错误密码通过解码/CRC 失败发现。AES-256-CBC 与 7z KDF 是本项目纯 Blood 实现，已用 FIPS-197 向量和官方 7-Zip 双向互操作验证，但尚未经过独立密码学审计。GUI 和 Add 对话框的密码框为明文显示；CLI `-p` 会把密码放在进程参数中，建议用 GUI 或环境变量传递。分卷是整包生成后按固定字节数切分，读取时按 `.001`、`.002` 顺序全部载入内存；不支持从中间卷恢复、跨卷并行或分卷写入磁盘的流式处理。
 - **GUI**：没有拖放、复制/移动、收藏、多窗口/标签、列宽调整/排序、Ctrl/Cmd 点击多选、窗口内右键弹出菜单；GUI 为同步执行，压缩/解压大目录时窗口会暂时无响应。
 - **语言**：GUI 固定为简体中文，没有语言切换；CLI 输出和错误信息仍为英文。
-- **多线程权衡**：默认 7z LZMA2 以独立的字典重置段并行，压缩/解码校验速度快于 7-Zip 默认设置，但实际解压落盘约慢 7%、压缩包比 7-Zip 大约 4%；`BLOOD_THREADS=1` 时单线程压缩与 7-Zip 基本持平，解码/解压仍落后。
+- **多线程范围与权衡**：7z LZMA2、ZIP 条目、TAR 成员打包/CRC、XZ 多块（压缩和读取）以及 gzip 压缩会自动使用任务池；gzip 解压和 TAR 解压落盘仍为顺序，ZIP/TAR 的最终写盘也为顺序，XZ 多块解码失败会回退到顺序解码。并行 XZ 块和 gzip 成员会放弃跨块/跨成员的历史匹配，通常比单流压缩略大；可用 `BLOOD_THREADS=N` 限制线程数。7z 的具体基准数据见上文，其他格式尚未建立与 7-Zip 的同机基准表。
 - **平台验证**：macOS 已实窗运行；Windows GUI/CLI 已交叉编译并打包，但尚未在 Windows 实机交互验证；Linux GUI 在 GitHub Actions 的 Ubuntu 环境中编译、执行操作级自测并通过离屏 Vulkan 渲染，但尚未在交互式 Linux 桌面中验证窗口交互和右键菜单。
 - **macOS 签名**：应用为 ad-hoc 签名，未公证；Finder 第三方动作位于 Services/快速操作而不是顶层 Finder 菜单。
 - **Windows/Linux 右键**：Windows 经典动词是单选的，Windows 11 位于“显示更多选项”；Linux 菜单按 Nautilus/Dolphin/Nemo 分别提供，未在完整 Linux 桌面会话中做过实机点击验证。

@@ -36,31 +36,38 @@ static NSArray<NSURL *> *SelectedURLs(NSPasteboard *pasteboard) {
     return out;
 }
 
-static BOOL IsNumbered7zVolume(NSURL *url) {
+static BOOL HasArchiveExtension(NSString *leaf) {
+    NSString *ext = leaf.pathExtension.lowercaseString;
+    return [@[@"7z", @"zip", @"tar", @"xz", @"gz", @"tgz", @"txz"] containsObject:ext];
+}
+
+static BOOL IsNumberedVolume(NSURL *url) {
     NSString *leaf = url.lastPathComponent.lowercaseString;
-    NSRange marker = [leaf rangeOfString:@".7z." options:NSBackwardsSearch];
+    NSRange marker = [leaf rangeOfString:@"." options:NSBackwardsSearch];
     if (marker.location == NSNotFound) return NO;
     NSString *digits = [leaf substringFromIndex:NSMaxRange(marker)];
     if (digits.length < 3) return NO;
     NSCharacterSet *nonDigits = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
-    return [digits rangeOfCharacterFromSet:nonDigits].location == NSNotFound;
+    if ([digits rangeOfCharacterFromSet:nonDigits].location != NSNotFound) return NO;
+    NSString *base = [leaf substringToIndex:marker.location];
+    return base.length > 0 && HasArchiveExtension(base);
 }
 
 static NSString *ArchiveStem(NSURL *url) {
-    if (IsNumbered7zVolume(url)) {
+    if (IsNumberedVolume(url)) {
         NSString *lower = url.lastPathComponent.lowercaseString;
-        NSRange marker = [lower rangeOfString:@".7z." options:NSBackwardsSearch];
+        NSRange marker = [lower rangeOfString:@"." options:NSBackwardsSearch];
         if (marker.location != NSNotFound) {
-            return [url.lastPathComponent substringToIndex:marker.location];
+            NSString *base = [url.lastPathComponent substringToIndex:marker.location];
+            return base.stringByDeletingPathExtension;
         }
     }
     return url.lastPathComponent.stringByDeletingPathExtension;
 }
 
 static BOOL IsArchive(NSURL *url) {
-    if (IsNumbered7zVolume(url)) return YES;
-    NSString *ext = url.pathExtension.lowercaseString;
-    return [@[@"7z", @"zip", @"tar", @"xz", @"gz", @"tgz", @"txz"] containsObject:ext];
+    if (IsNumberedVolume(url)) return YES;
+    return HasArchiveExtension(url.lastPathComponent);
 }
 
 static void ShowAlert(NSString *title, NSString *body) {

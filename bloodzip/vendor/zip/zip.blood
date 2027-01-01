@@ -299,23 +299,44 @@ priv fn zip_inflate_checked(raw: [u8], plain: u64, crc: u32, cap: u64) -> Vec<u8
     inflated.bytes
 }
 
-priv fn zip_decode(entry: Entry, options: Options) -> Vec<u8> fails { Error } {
-    let raw: [u8] = entry.raw_compressed.view_of()
-    let plain: u64 = entry.uncompressed_size
+priv fn zip_decode_fields(method: Method, raw: [u8], plain: u64, crc: u32, options: Options) -> Vec<u8> fails { Error } {
     if plain > options.max_entry_bytes {
         fail .EntryTooLarge { size: plain, limit: options.max_entry_bytes }
     }
-    match entry.method {
+    match method {
         .Stored => {
             if raw.len() != plain { fail .SizeMismatch }
             if plain > options.max_inflate_bytes {
                 fail .InflatedTooLarge { limit: options.max_inflate_bytes }
             }
-            if std.hash.crc32(raw) != entry.crc32 { fail Error.CrcMismatch }
+            if std.hash.crc32(raw) != crc { fail Error.CrcMismatch }
             zip_copy(raw)
         }
-        .Deflated => zip_inflate_checked(raw, plain, entry.crc32, options.max_inflate_bytes)?,
+        .Deflated => zip_inflate_checked(raw, plain, crc, options.max_inflate_bytes)?,
     }
+}
+
+/// Decode one entry's payload fields from [[Archive.entries]] (or [[Archive.into_entries]])
+/// without requiring the owning archive. This lets callers decode independent entries in
+/// parallel while keeping the same size, decompression and CRC checks as [[Archive.bytes_at]].
+pub fn decode_payload(
+    method: Method,
+    raw_compressed: [u8],
+    uncompressed_size: u64,
+    crc32: u32,
+    opts: Options,
+) -> Vec<u8> fails { Error } {
+    zip_decode_fields(method, raw_compressed, uncompressed_size, crc32, opts)?
+}
+
+priv fn zip_decode(entry: Entry, options: Options) -> Vec<u8> fails { Error } {
+    zip_decode_fields(
+        entry.method,
+        entry.raw_compressed.view_of(),
+        entry.uncompressed_size,
+        entry.crc32,
+        options,
+    )?
 }
 
 priv fn zip_decode_into(entry: Entry, options: Options, mut scratch: DecodeScratch, mut out: Vec<u8>) -> u64 fails { Error } {

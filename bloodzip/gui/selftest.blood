@@ -82,6 +82,39 @@ priv fn selftest_ops(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, 
         let _ = load_local(mut s, src) catch { e => return fail_io("reload after create", e) }
     }
 
+    // Split volumes for every format through the Add dialog, then reopen and verify them.
+    for spec in 0..5u64 {
+        if spec == 3u64 || spec == 4u64 {
+            select_only(mut s, "hello.txt")
+        } else {
+            s.selected = Vec.filled(s.rows.len(), true)
+        }
+        prepare_add(mut s)
+        s.add_format = spec
+        let base = std.path.join(root, "selftest-split")
+        base.push(FORMAT_EXTS[spec])
+        s.archive_name = base.clone()
+        s.split_mb = "1".clone()
+        run_create(mut s) catch { e => return fail_io("create split format", e) }
+        if s.dialog != .None { return fail_dialog(s, "create split format ${FORMAT_NAMES[spec]}") }
+        let part = base.clone()
+        part.push(".001")
+        if !(std.sys.Fs.exists(part.clone()) catch { _ => false }) {
+            std.sys.Stdio.eprintln("selftest: split format ${FORMAT_NAMES[spec]} did not create .001")
+            return 1u8
+        }
+        let opened_split = open_archive(mut s, part) catch { e => return fail_io("open split format", e) }
+        if !opened_split || s.mode != .Archive || s.rows.len() == 0u64 {
+            return fail_dialog(s, "open split format ${FORMAT_NAMES[spec]}")
+        }
+        run_test(mut s) catch { e => return fail_io("test split format", e) }
+        if s.dialog != .Result || !s.result_body.starts_with("校验通过") {
+            return fail_dialog(s, "test split format ${FORMAT_NAMES[spec]}")
+        }
+        s.dialog = .None
+        let _ = load_local(mut s, src) catch { e => return fail_io("reload after split format", e) }
+    }
+
     // Add-dialog AES-256 password and split volume flow.
     s.selected = Vec.filled(s.rows.len(), true)
     prepare_add(mut s)
@@ -164,6 +197,6 @@ priv fn selftest_ops(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, 
         std.sys.Stdio.eprintln("selftest: renamed folder still exists after delete")
         return 1u8
     }
-    std.sys.Stdio.eprintln("PASS GUI operation selftest: 7z/zip/tar/xz/gzip, AES-256 encryption, split volumes, extract, test, new folder, rename, delete")
+    std.sys.Stdio.eprintln("PASS GUI operation selftest: 7z/zip/tar/xz/gzip, parallel formats, all-format split volumes, AES-256 encryption, extract, test, new folder, rename, delete")
     0u8
 }

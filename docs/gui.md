@@ -30,14 +30,14 @@ All screenshots are real offscreen Metal renders of `BloodZip.app`, generated wi
   folder/file/archive/link icons and a blue selection row.
 - **Open archives**: click a row once to select it, click the selected row again (the double-click
   gesture), press Enter/Cmd+O, or type a path into the address bar. `.7z`, `.zip`, `.tar`, `.xz`,
-  `.gz`, `.tgz`, `.txz` and numbered 7z volumes such as `.7z.001`, `.7z.002` use the same archive
-  engine as the CLI. Archive folders are virtual folders and can be entered/left with Up.
-  Multi-volume 7z archives always start loading from their `.001` part.
+  `.gz`, `.tgz`, `.txz` and numbered volumes such as `.7z.001`, `.zip.001`, `.tar.gz.001`,
+  `.xz.001` or `.gz.002` use the same archive engine as the CLI. Archive folders are virtual
+  folders and can be entered/left with Up. Multi-volume archives always start loading from `.001`.
 - **添加到压缩包** dialog: 7z, ZIP, TAR, XZ and GZ output, level 0–9, full output path, and a note
-  showing how many items are included. For 7z, the dialog also accepts an optional AES-256 password
-  and a split volume size in MiB (0 = no split; minimum 64 KiB when given to the CLI). Selected rows
-  are added; with no selection the whole current folder is added. Archive creation goes through the
-  BloodZip CLI.
+  showing how many items are included. The split volume size in MiB applies to every format
+  (0 = no split; minimum 64 KiB when given to the CLI). For 7z, the dialog also accepts an optional
+  AES-256 password. Selected rows are added; with no selection the whole current folder is added.
+  Archive creation goes through the BloodZip CLI.
 - **加密归档**: opening a password-protected 7z shows a password dialog. The password is used for
   the list, test and extract actions of that archive during the current GUI session and is never
   written to disk. A wrong password opens the password dialog again. The password fields (Add
@@ -87,9 +87,10 @@ no modal dialog or menu is open.
   `bloodzip.exe` on Windows). Set `BLOODZIP_CLI` to override the executable path. The GUI's Add,
   Extract and Test actions therefore use the same verified 7z/ZIP/TAR/XZ/gzip implementation and
   never shell out to 7-Zip.
-- The CLI's 7z LZMA2 compression and decoding now use all available CPU cores by default, so GUI
-  archive operations benefit from the same parallel path. The GUI still waits synchronously for
-  the child process and has no background job queue.
+- The CLI's parallel archive paths use all available CPU cores by default: 7z LZMA2, ZIP entries,
+  TAR packing/CRC, multi-block XZ and multi-member gzip compression (gzip decompression remains
+  sequential). GUI archive operations benefit from the same paths. The GUI still waits
+  synchronously for the child process and has no background job queue.
 - `l --json` is a small machine-readable archive listing mode added to the CLI for the GUI. It
   returns name, size, directory flag and CRC for each member.
 - All GUI operations are synchronous while the CLI runs. The window is unresponsive during a long
@@ -101,9 +102,9 @@ no modal dialog or menu is open.
 
 - No drag-and-drop, copy/move, favorites, add-to-existing-archive update, archive comments,
   encrypted 7z header creation (`-mhe=on`), benchmark tool, or multi-window/tabbed interface.
-- Encryption and split volumes are 7z-only in the dialog; selecting another format with a password
-  or non-zero split size shows an error instead of silently dropping the options. ZIP/RAR-style
-  encryption is not implemented.
+- Password encryption is 7z-only in the dialog; selecting another format with a password shows an
+  error instead of silently dropping the option. Split volumes are available for every format.
+  ZIP/RAR-style encryption is not implemented.
 - No user-controlled column resizing/hiding or sortable headers.
 - Selection is single-click; multi-selection is available through Select All/Invert Selection and
   can be used by Delete/Add, but Ctrl/Cmd-click range/toggle selection is not wired.
@@ -131,9 +132,10 @@ Build the macOS app and its screenshots/test prerequisites with:
 The GUI test does two things:
 
 1. Runs the GUI's operation-level state machine without a window
-   (`BLOODZIP_GUI_SELFTEST=1`): creates 7z/ZIP/TAR/XZ/gzip archives, creates an encrypted 7z with a
-   split volume, exercises the password prompt (correct and wrong password), extracts, tests CRCs,
-   compares bytes after extraction, creates/renames/deletes a folder.
+   (`BLOODZIP_GUI_SELFTEST=1`): creates 7z/ZIP/TAR/XZ/gzip archives, creates a `.001` split volume
+   for every format and reopens/tests it, creates an encrypted 7z with a split volume, exercises the
+   password prompt (correct and wrong password), extracts, tests CRCs, compares bytes after
+   extraction, creates/renames/deletes a folder.
 2. Launches the packaged arm64 GUI with `--headless-render` for the main view, archive view,
    extract dialog and File menu and verifies that non-trivial PNGs are written.
 

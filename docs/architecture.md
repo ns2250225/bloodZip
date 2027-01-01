@@ -17,7 +17,8 @@ bloodzip/gui/main.blood      Blood GUI: menus, toolbar, address bar, file/archiv
 bloodzip/gui/selftest.blood  GUI operation-level regression harness
 bloodzip/vendor/xz/          pure-Blood XZ, raw LZMA1/LZMA2, segmented parallel decode,
                              range/range-coder state
-bloodzip/vendor/zip/         pure-Blood ZIP/ZIP64 reader and deterministic writer
+bloodzip/vendor/zip/         pure-Blood ZIP/ZIP64 reader and deterministic writer (with a local
+                             public payload-decode helper for parallel entry decoding)
 bloodzip/vendor/tar/         pure-Blood streaming USTAR/PAX/GNU tar reader and writer
 bloodzip/vendor/blood-ui/    official Blood UI toolkit and its UI/GPU support packages
 integrations/macos/          native Finder Services provider (Objective-C) and installer
@@ -78,12 +79,45 @@ it displays `Solid = +` and the expected per-file CRC values. Parallel segments 
 cross-segment match opportunities for throughput, so a default multithreaded archive can be
 slightly larger than the same input compressed with one thread (or by 7-Zip).
 
-The CLI's `-vSIZE` option splits the completed archive byte stream into `name.7z.001`,
-`name.7z.002`, ... and does not write the un-split base file. Each part is written with
+The CLI's `-vSIZE` option splits the completed archive byte stream into `name.001`, `name.002`,
+... for every output format (for example `archive.zip.001` or `disk.img.tar.gz.001`) and does not
+write the un-split base file. Each part is written with
 `write_atomic`; overwriting with `-y` removes older numbered parts for that base name. The `.001`
 reader concatenates consecutive parts in memory before the 7z parser runs. Passing any later
-`.7z.NNN` part as the archive path resolves to the same base and starts at `.001`. Only 7z output
-can be encrypted or split.
+numbered part as the archive path resolves to the same base and starts at `.001`. Format inference
+strips the numeric part and checks the base name against the normal archive extensions. Only 7z
+output can be encrypted; split volumes are available for every format.
+
+## Parallel paths for non-7z formats
+
+All parallel work uses `std.tasks.par_map`, so the task pool width (all cores by default, or
+`BLOOD_THREADS=N`) is shared with the 7z LZMA2 path. Result order is always input order.
+
+- **ZIP**: `create_zip` compresses each entry independently (Stored copies or raw Deflate) on the
+  task pool, then installs the resulting `zip.Entry` records in directory order with
+  `zip.Archive.put_entry`. Reading consumes `zip.Archive.into_entries` and decodes independent
+  entries in parallel through the added public `zip.decode_payload`, retaining the package's
+  declared-size, inflation and CRC validation. Final serialization/central-directory assembly is
+  sequential. Parallelizing entries does not change ZIP's independent-entry compression format.
+- **TAR**: `create_tar` builds each complete header+data+padding entry buffer in parallel with a
+  fresh `tar.Writer`, concatenates the buffers in source order and appends the end-of-archive
+  blocks. The reader parses the uncompressed member stream sequentially, then computes per-member
+  CRC32 values in parallel. Extraction writes remain sequential.
+- **XZ**: for large inputs `encode_xz_parallel` plans up to one block per worker (1 MiB minimum
+  block), encodes blocks in parallel with public `xz.encode_block`, and assembles a normal
+  multi-block XZ stream with `xz.encode_stream_header` and `xz.encode_stream_trailer`. The
+  decoder calls `xz.inspect`, converts each indexed block's exact compressed bytes into a
+  one-block XZ stream and decodes those blocks in parallel with `xz.decompress`. If inspection,
+  an unsupported check, single-block input or any wrapper step fails, it falls back to the
+  ordinary sequential `xz.decompress`, so the fast path cannot change correctness.
+- **gzip**: for large inputs `encode_gzip_parallel` compresses ordered chunks into independent
+  standard gzip members in parallel and concatenates them. Gzip decoders (Blood's, GNU gzip,
+  7-Zip) treat this as one logical stream. Gzip decompression remains sequential because gzip
+  carries no block index from which parallel member boundaries can be discovered safely.
+
+The envelope overhead and lost cross-block/cross-member history are the tradeoff for parallel
+XZ/gzip throughput; ZIP's format already compresses entries independently. TAR has no compressed
+payload, so parallel packing mainly overlaps header construction and CRC work.
 
 ## 7z read path
 
@@ -123,11 +157,13 @@ checks but corrupts the following compressed/Copy stream is reported as `WrongPa
 - `a` recursively walks inputs with `std.sys.Fs.lstat`/`list`, capturing file bytes,
   modification times and explicit directories. Symlinks and special files are refused.
 - `-pPASSWORD`, `--password=PASSWORD` and the `BLOODZIP_PASSWORD` environment variable feed the
-  password to create/list/test/extract. `-vSIZE` (suffixes k/m/g, minimum 64 KiB) requests split
-  7z output. Non-7z formats reject both options.
-- Archive format inference and the GUI's archive-name check recognise any numbered `.7z.NNN`
-  part. File-manager helpers pass the selected volume path to the same CLI, which resolves the
-  first part; it is never necessary to rename or manually concatenate the volumes.
+  password to create/list/test/extract (7z only). `-vSIZE` (suffixes k/m/g, minimum 64 KiB)
+  requests split output for any format. Non-7z formats reject password encryption but accept
+  volumes.
+- Archive format inference and the GUI's archive-name check recognise any numbered part whose base
+  is a supported archive (`.zip.001`, `.tar.gz.001`, `.xz.002`, ...). File-manager helpers pass the
+  selected volume path to the same CLI, which resolves the first part; it is never necessary to
+  rename or manually concatenate the volumes.
 - `l`, `t`, and `x`/`e` normalize every backend into decoded entries plus CRC metadata.
   `t` therefore performs full decompression and integrity verification; `l` does too,
   which is slower than a metadata-only listing but gives one strict validation path.
@@ -145,7 +181,7 @@ checks but corrupts the following compressed/Copy stream is reported as `WrongPa
 - Add/Extract/Test run the sibling BloodZip CLI with argv arrays (no shell). The GUI never calls
   7-Zip. Its own selftest drives the same state-machine operations and checks created/extracted
   bytes and folder lifecycle.
-- The Add dialog can set a 7z password and split size. When the CLI reports that an archive needs a
+- The Add dialog can set a split size for every format and a 7z password. When the CLI reports that an archive needs a
   password, the GUI opens a password dialog and retries. Child processes receive the password via
   `BLOODZIP_PASSWORD` in their environment, not in argv. `--add-to-archive PATH...` starts the GUI
   with the selection already loaded in the Add dialog for the file-manager integration.
@@ -174,7 +210,10 @@ checks but corrupts the following compressed/Copy stream is reported as `WrongPa
   RAR/CAB/ISO/NSIS/UDF/WIM, or the four-input BCJ2 filter are implemented. The
   BloodZip GUI is documented in [gui.md](gui.md); shell integration is documented in
   [integrations.md](integrations.md).
-- Encryption and split volumes are deliberately limited to 7z. AES-256-CBC encrypts the packed
-  data stream only; the header stays plain, so names remain visible. There is no integrity MAC:
-  failure is detected by decoding and CRC checks. The AES/KDF code is project-local pure Blood
-  code validated with FIPS-197 vectors and official 7-Zip interoperability, not audited crypto.
+- Encryption is deliberately limited to 7z; split volumes are available for all formats. AES-256-CBC
+  encrypts the packed data stream only; the header stays plain, so names remain visible. There is
+  no integrity MAC: failure is detected by decoding and CRC checks. The AES/KDF code is
+  project-local pure Blood code validated with FIPS-197 vectors and official 7-Zip
+  interoperability, not audited crypto. Parallel XZ/gzip output loses compression history across
+  blocks/members, so high thread counts can enlarge archives; gzip decompression remains
+  sequential.

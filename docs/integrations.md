@@ -39,18 +39,20 @@ depending on macOS version). The six services are:
 - **Open with BloodZip** — launches the BloodZip GUI with the selected archive.
 - **添加到压缩包… (BloodZip)** — launches the BloodZip GUI with the selected files/folders already
   selected in the Add dialog. From there the user can choose the archive name and format, a 7z
-  AES-256 password, a split volume size in MiB, and the compression level. This is the entry point
-  for creating password-protected and/or multi-volume 7z archives from the right-click menu.
+  AES-256 password (7z only), a split volume size in MiB (all formats), and the compression level.
+  This is the entry point for multi-volume archives of any format and for password-protected 7z
+  archives from the right-click menu.
 
 The Add dialog selects items from one folder. If a single Services call carries items from several
 folders, only those in the first item's folder are preselected; the status bar reports how many
 other-folder items were ignored. Select items in one folder at a time for this action.
 
 **Split-volume extraction:** the extraction services now accept `public.data`, so Finder offers
-them for `.7z.001`, `.7z.002`, … volume files as well as the usual archive UTIs. `IsArchive`
-recognises any `.7z.NNN` suffix; the CLI resolves the set from its `.001` part, and
-`Extract to Folder` derives a destination name with both the `.001` suffix and the `.7z` extension
-removed (for example `backup.7z.001` → `backup/`).
+them for `.zip.001`, `.tar.gz.001`, `.xz.001`, `.gz.001`, `.7z.001` and later numbered parts as
+well as the usual archive UTIs. `IsArchive` recognises any numbered suffix whose base has a
+supported archive extension; the CLI resolves the set from its `.001` part, and `Extract to Folder`
+removes the volume suffix and then the archive extension (for example `backup.zip.001` →
+`backup/`, `backup.tar.gz.001` → `backup.tar/`).
 
 The menu entries are deliberately exposed under the system **Services/Quick Actions** area. A
 top-level Finder context-menu item directly beside "Get Info" requires a Finder Sync/Share
@@ -99,7 +101,8 @@ The installer copies the files to `%LOCALAPPDATA%\Programs\BloodZip` and writes 
 `HKCU\Software\Classes`:
 
 - Extract Here / Extract to Folder for `.7z`, `.zip`, `.tar`, `.xz`, `.gz` and `.001` (used by
-  `.7z.001` split volumes; BloodZip itself resolves later `.7z.NNN` parts from the CLI/GUI)
+  `.001` split volumes of every supported archive; BloodZip itself resolves later numbered parts
+  from the CLI/GUI)
 - Compress to 7z / Compress to ZIP for a file, a folder, or a folder background
 - Add to Archive with BloodZip... for a file, folder or folder background; opens the GUI Add
   dialog with 7z encryption and split volume controls
@@ -116,8 +119,9 @@ Limitations:
 - Static registry verbs are single-selection. Windows' top-level multi-file context menu needs a
   signed COM `IExplorerCommand` shell extension (normally C++/Rust), which is not included.
 - The Add to Archive action opens the cross-built GUI, which has not been exercised on a Windows
-  host in this project; the registry scripts were not executed on Windows either. Encryption and
-  split volume options are 7z-only and are documented in the GUI package README.
+  host in this project; the registry scripts were not executed on Windows either. Password
+  encryption is 7z-only; split volumes support all formats and are documented in the GUI package
+  README.
 - On Windows 11 these classic verbs appear under **Show more options**.
 - The cross-built GUI uses Blood's console PE subsystem, so a console window may appear beside the
   GUI; it uses a MinGW-w64/UCRT runtime and has not been run on Windows in this session.
@@ -161,11 +165,12 @@ files themselves were syntax-checked only, not loaded in a Linux desktop session
 Actions `linux` job validates the package layout and runs `install-context.sh` under a temporary
 `HOME`.
 
-The Linux helper's archive check also recognises `.7z.NNN` volume parts and resolves them through
-the CLI. Nautilus passes every selected file to the helper; Dolphin's extraction service now also
-matches `application/octet-stream`, and the Nemo extraction action accepts the `001` extension.
-The Nemo action therefore guarantees discovery for the canonical `.7z.001` first part; later parts
-remain readable by the CLI and by opening them explicitly in the GUI.
+The Linux helper's archive check also recognises numbered volume parts for every supported archive
+and resolves them through the CLI. Nautilus passes every selected file to the helper; Dolphin's
+extraction service also matches `application/octet-stream`, and the Nemo extraction action accepts
+the `001` extension. The Nemo action therefore guarantees discovery for the canonical `.001` first
+part of any format; later parts remain readable by the CLI and by opening them explicitly in the
+GUI.
 
 The new "添加到压缩包…" entries launch the installed BloodZip GUI directly with
 `--add-to-archive`, so they only appear when the GUI and its `lib/libwgpu_native.so` have been

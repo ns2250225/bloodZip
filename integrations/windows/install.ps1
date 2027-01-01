@@ -106,9 +106,9 @@ if ($Associate) {
 
 Write-Host "BloodZip installed to $InstallDir"
 Write-Host 'Registered per-user Explorer context-menu entries:'
-Write-Host '  Extract Here / Extract to Folder (for .7z, .zip, .tar, .xz, .gz and .7z.001/.7z.NNN split volumes)'
+Write-Host '  Extract Here / Extract to Folder (for .7z, .zip, .tar, .xz, .gz and their .001 split volumes)'
 Write-Host '  Compress to 7z / Compress to ZIP (file, folder, folder background; single selection)'
-Write-Host '  Add to Archive (opens the BloodZip dialog for format, 7z encryption and split volumes)'
+Write-Host '  Add to Archive (opens the BloodZip dialog for format, split volumes and 7z encryption)'
 Write-Host '  Open with BloodZip (single selection)'
 Write-Host 'Windows 11 shows classic registry verbs under "Show more options".'
 if ($Associate) {

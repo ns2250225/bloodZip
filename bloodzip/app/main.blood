@@ -4,7 +4,7 @@
 /// ZIP, TAR, XZ and gzip libraries. All archive bytes are held in memory; see README.md.
 namespace bloodzip
 
-priv const VERSION: str = "0.3.0"
+priv const VERSION: str = "0.4.0"
 priv const MAX_ARCHIVE_BYTES: u64 = 1_073_741_824u64
 
 @derive(Eq, Show, Copy)
@@ -74,15 +74,16 @@ priv fn print_help() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  -oDIR, --output=DIR               extraction directory (default .)")
     std.sys.Stdio.eprintln("  -y, --yes                         overwrite existing files")
     std.sys.Stdio.eprintln("  -pPASSWORD, --password=PASSWORD   7z AES-256 password (plain header; data encrypted)")
-    std.sys.Stdio.eprintln("  -vSIZE, --volume=SIZE             split 7z output into .001 volumes (suffix k/m/g)")
+    std.sys.Stdio.eprintln("  -vSIZE, --volume=SIZE             split output into .001 volumes (any format; suffix k/m/g)")
     std.sys.Stdio.eprintln("  -mhc=off                          accepted compatibility switch (plain headers)")
     std.sys.Stdio.eprintln("  --help, --version")
     std.sys.Stdio.eprintln("")
     std.sys.Stdio.eprintln("Notes: creation makes a new archive; adding to an existing archive is not supported.")
     std.sys.Stdio.eprintln("7z writing uses LZMA2 (or Copy at -mx=0), one solid folder, and plain headers.")
-    std.sys.Stdio.eprintln("7z LZMA2 compression/decoding use all available cores; BLOOD_THREADS=N limits the pool.")
-    std.sys.Stdio.eprintln("Encryption and multi-volume output are currently supported for 7z archives only.")
-    std.sys.Stdio.eprintln("7z volumes are named ARCHIVE.001, ARCHIVE.002, ...; open any numbered part to read the set.")
+    std.sys.Stdio.eprintln("7z LZMA2, ZIP entries, TAR members, XZ blocks and gzip compression use all cores.")
+    std.sys.Stdio.eprintln("gzip decompression is sequential; BLOOD_THREADS=N limits the task pool.")
+    std.sys.Stdio.eprintln("Encryption is currently supported for 7z archives only; split volumes work for all formats.")
+    std.sys.Stdio.eprintln("Volumes are named ARCHIVE.001, ARCHIVE.002, ...; open any numbered part to read the set.")
     std.sys.Stdio.eprintln("BLOODZIP_PASSWORD can supply the password instead of -p (the GUI uses this).")
     std.sys.Stdio.eprintln("Reading 7z supports plain/compressed/encrypted headers and Copy/LZMA/LZMA2/Deflate/AES folders.")
 }
@@ -262,10 +263,11 @@ priv fn ends_ci(text: str, suffix: str) -> bool {
     true
 }
 
-/// If `path` names a numbered 7z volume (for example archive.7z.001 or archive.7z.002),
-/// return the base path (archive.7z). Other paths return None.
+/// If `path` names a numbered volume part (for example archive.zip.001 or archive.tar.gz.002),
+/// return the base path with the numeric suffix removed. The base must still be a supported
+/// archive name for format inference to accept the volume.
 priv fn split_volume_base(path: str) -> Option<str> {
-    if path.len() < 7u64 { return .None }
+    if path.len() < 5u64 { return .None }
     let end = path.len()
     let dot = end
     let i = end
@@ -274,26 +276,24 @@ priv fn split_volume_base(path: str) -> Option<str> {
         if b == 0x2eu8 { dot = i - 1u64; break }
         i -= 1u64
     }
-    if dot == end { return .None }
+    if dot == end || dot == 0u64 { return .None }
     if end - dot - 1u64 < 3u64 { return .None }
     for k in dot + 1u64..end {
         let b = path.byte(k)
         if b < 48u8 || b > 57u8 { return .None }
     }
-    let head = path[0u64..dot].clone()
-    if !ends_ci(head.clone(), ".7z") { return .None }
-    .Some(head)
+    .Some(path[0u64..dot].clone())
 }
 
 priv fn infer_format(path: str) -> str fails { CliError } {
-    if split_volume_base(path) is .Some(_) { return "7z" }
-    if ends_ci(path, ".tar.gz") || ends_ci(path, ".tgz") { return "gzip" }
-    if ends_ci(path, ".gz") { return "gzip" }
-    if ends_ci(path, ".tar.xz") || ends_ci(path, ".txz") { return "xz" }
-    if ends_ci(path, ".xz") { return "xz" }
-    if ends_ci(path, ".7z") || ends_ci(path, ".7zip") { return "7z" }
-    if ends_ci(path, ".zip") { return "zip" }
-    if ends_ci(path, ".tar") { return "tar" }
+    let name = if split_volume_base(path) is .Some(base) { base } else { path.clone() }
+    if ends_ci(name, ".tar.gz") || ends_ci(name, ".tgz") { return "gzip" }
+    if ends_ci(name, ".gz") { return "gzip" }
+    if ends_ci(name, ".tar.xz") || ends_ci(name, ".txz") { return "xz" }
+    if ends_ci(name, ".xz") { return "xz" }
+    if ends_ci(name, ".7z") || ends_ci(name, ".7zip") { return "7z" }
+    if ends_ci(name, ".zip") { return "zip" }
+    if ends_ci(name, ".tar") { return "tar" }
     fail CliError.UnsupportedFormat
 }
 
@@ -356,8 +356,8 @@ priv fn volume_path(base: str, index: u64) -> str {
     out
 }
 
-/// Read a regular archive, transparently concatenating the .7z.001, .7z.002, ... volume set.
-/// The selected part may be .7z.001 or any later numbered part; the set always starts at .001.
+/// Read a regular archive, transparently concatenating a numbered .001, .002, ... volume set.
+/// The selected part may be .001 or any later numbered part; the set always starts at .001.
 priv fn read_checked(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
     if split_volume_base(path) is .Some(base) {
         let first = volume_path(base.clone(), 1u64)
@@ -443,41 +443,97 @@ priv fn validate_sources(sources: Vec<sevenz.Source>) needs { std.sys.Stdio } fa
     }
 }
 
-priv fn create_zip(sources: Vec<sevenz.Source>, level: u64) -> Vec<u8> needs { std.sys.Stdio } fails { CliError } {
-    let arc = zip.Archive.new()
+@derive(Copy)
+priv struct ByteRange {
+    start: u64
+    len: u64
+}
+
+/// Split a byte stream into ordered ranges for the task pool. Small inputs use one range.
+priv fn parallel_ranges(len: u64, min_segment: u64) -> Vec<ByteRange> needs { std.tasks.Tasks } {
+    let width = std.tasks.Tasks.width()
+    let fit = if len > min_segment { len / min_segment } else { 1u64 }
+    let count = if width < fit { width } else { fit }
+    let count = if count == 0u64 { 1u64 } else { count }
+    let ranges = Vec.new<ByteRange>()
+    let base = len / count
+    let extra = len % count
+    let offset = 0u64
+    for i in 0..count {
+        let n = base + if i < extra { 1u64 } else { 0u64 }
+        ranges.push(ByteRange { start: offset, len: n })
+        offset += n
+    }
+    ranges
+}
+
+priv fn encode_zip_entry(name: str, data: [u8], is_dir: bool, method: zip.Method) -> zip.Entry {
+    let path = name.clone()
+    if is_dir { path.push("/") }
+    let entry_method: zip.Method = if is_dir { .Stored } else { method }
+    let raw = match entry_method {
+        .Stored => data.to_vec(),
+        .Deflated => std.compress.deflate.deflate(data),
+    }
+    zip.Entry {
+        path,
+        method: entry_method,
+        crc32: std.hash.crc32(data),
+        uncompressed_size: data.len(),
+        raw_compressed: raw,
+    }
+}
+
+/// ZIP entries are independent streams, so compress all entries through the task pool and
+/// assemble them in directory order. This produces the same ZIP layout as Archive.put.
+priv fn create_zip(sources: Vec<sevenz.Source>, level: u64) -> Vec<u8> needs { std.sys.Stdio, std.tasks.Tasks } fails { CliError } {
     let method: zip.Method = if level == 0u64 { .Stored } else { .Deflated }
-    for i in 0..sources.len() {
-        if sources[i].is_dir {
-            let dirname = sources[i].name.clone()
-            dirname.push("/")
-            zip.Archive.put(mut arc, dirname, [], .Stored) catch {
-                e => { std.sys.Stdio.eprintln("zip: ${std.text.show(e)}"); fail CliError.ArchiveError }
-            }
-        } else {
-            zip.Archive.put(mut arc, sources[i].name, sources[i].data, method) catch {
-                e => { std.sys.Stdio.eprintln("zip: ${std.text.show(e)}"); fail CliError.ArchiveError }
-            }
+    let indices = Vec.new<u64>()
+    for i in 0..sources.len() { indices.push(i) }
+    let entries = std.tasks.par_map(indices, |i| encode_zip_entry(sources[i].name, sources[i].data, sources[i].is_dir, method))
+    let arc = zip.Archive.new()
+    for entry in move entries {
+        zip.Archive.put_entry(mut arc, move entry) catch {
+            e => { std.sys.Stdio.eprintln("zip: ${std.text.show(e)}"); fail CliError.ArchiveError }
         }
     }
     zip.Archive.to_bytes(arc)
 }
 
-priv fn create_tar(sources: Vec<sevenz.Source>) -> Vec<u8> needs { std.sys.Stdio } fails { CliError } {
-    let out = Vec.new<u8>()
+priv fn encode_tar_entry(name: str, data: [u8], is_dir: bool, mtime_ns: i64) -> Result<Vec<u8>, tar.Error> {
+    let h = if is_dir {
+        tar.Header.dir(name)
+    } else {
+        tar.Header.file(name, data.len())
+    }
+    if mtime_ns > 0i64 {
+        h.mtime = mtime_ns / 1_000_000_000i64
+    }
     let w = tar.Writer.new()
-    for i in 0..sources.len() {
-        let h = if sources[i].is_dir {
-            tar.Header.dir(sources[i].name)
-        } else {
-            tar.Header.file(sources[i].name, sources[i].data.len())
-        }
-        if sources[i].mtime_ns > 0i64 {
-            h.mtime = sources[i].mtime_ns / 1_000_000_000i64
-        }
-        tar.Writer.write_entry(mut w, h, sources[i].data, mut out) catch {
-            e => { std.sys.Stdio.eprintln("tar: ${std.text.show(e)}"); fail CliError.ArchiveError }
+    let out = Vec.new<u8>()
+    try {
+        tar.Writer.write_entry(mut w, h, data, mut out)?
+        .Ok { value: out }
+    } catch {
+        e => .Err { error: e }
+    }
+}
+
+priv fn create_tar(sources: Vec<sevenz.Source>) -> Vec<u8> needs { std.sys.Stdio, std.tasks.Tasks } fails { CliError } {
+    let indices = Vec.new<u64>()
+    for i in 0..sources.len() { indices.push(i) }
+    let parts = std.tasks.par_map(indices, |i| encode_tar_entry(sources[i].name, sources[i].data, sources[i].is_dir, sources[i].mtime_ns))
+    let out = Vec.new<u8>()
+    for part in move parts {
+        match part {
+            .Ok { value } => out.push_bytes(value)
+            .Err { error } => {
+                std.sys.Stdio.eprintln("tar: ${std.text.show(error)}")
+                fail CliError.ArchiveError
+            }
         }
     }
+    let w = tar.Writer.new()
     tar.Writer.finish(move w, mut out) catch {
         e => { std.sys.Stdio.eprintln("tar: ${std.text.show(e)}"); fail CliError.ArchiveError }
     }
@@ -489,21 +545,151 @@ priv fn one_regular_source(sources: Vec<sevenz.Source>) -> (str, Vec<u8>) fails 
     (sources[0].name.clone(), sources[0].data.view_of().to_vec())
 }
 
-priv fn create_single(format: str, sources: Vec<sevenz.Source>, level: u64) -> Vec<u8> needs { std.sys.Stdio } fails { CliError } {
-    let (_, data) = one_regular_source(sources)?
-    if format == "gzip" {
+priv fn encode_gzip_range(data: [u8], range: ByteRange, level: u64) -> Vec<u8> {
+    std.compress.gzip.compress_level(data[range.start..range.start + range.len], level.to_u8())
+}
+
+/// Parallel gzip output is a sequence of standard gzip members. Every gzip decoder that
+/// supports concatenated members (including Blood's, GNU gzip and 7-Zip) decodes them as one
+/// stream; the per-member DEFLATE dictionaries do not share history across chunks.
+priv fn encode_gzip_parallel(data: [u8], level: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let ranges = parallel_ranges(data.len(), 1_048_576u64)
+    if ranges.len() <= 1u64 {
         return std.compress.gzip.compress_level(data, level.to_u8())
     }
-    if format == "xz" {
-        let lz = xz.preset(level) catch {
-            _ => { std.sys.Stdio.eprintln("xz: invalid preset $level"); fail CliError.ArchiveError }
-        }
-        let opts = xz.EncodeOptions { lzma: lz }
+    let parts = std.tasks.par_map(ranges, |r| encode_gzip_range(data, r, level))
+    let out = Vec.with_capacity_u8(data.len() / 2u64 + 64u64)
+    for part in move parts { out.push_bytes(part) }
+    out
+}
+
+priv fn encode_xz_range(data: [u8], range: ByteRange, level: u64) -> Result<xz.EncodedBlock, xz.EncodeError> {
+    let lz = xz.preset(level) catch {
+        e => return .Err { error: xz.EncodeError.InvalidOptions(e) }
+    }
+    let opts = xz.EncodeOptions { lzma: lz }
+    try {
+        .Ok { value: xz.encode_block(data[range.start..range.start + range.len], opts)? }
+    } catch {
+        e => .Err { error: e }
+    }
+}
+
+/// XZ blocks are independent. Split large inputs into one block per available worker and
+/// assemble a valid multi-block stream, preserving input order.
+priv fn encode_xz_parallel(data: [u8], level: u64) -> Vec<u8> needs { std.sys.Stdio, std.tasks.Tasks } fails { CliError } {
+    let lz = xz.preset(level) catch {
+        _ => { std.sys.Stdio.eprintln("xz: invalid preset $level"); fail CliError.ArchiveError }
+    }
+    let opts = xz.EncodeOptions { lzma: lz }
+    let ranges = parallel_ranges(data.len(), 1_048_576u64)
+    if ranges.len() <= 1u64 {
         return xz.compress_with(data, opts) catch {
             e => { std.sys.Stdio.eprintln("xz: ${std.text.show(e)}"); fail CliError.ArchiveError }
         }
     }
+    let check = opts.check
+    let header = xz.encode_stream_header(check)
+    let blocks = std.tasks.par_map(ranges, |r| encode_xz_range(data, r, level))
+    let out = Vec.with_capacity_u8(data.len() + 128u64)
+    out.push_bytes(header[0u64..12u64])
+    let infos = Vec.new<xz.BlockRecord>()
+    for block in move blocks {
+        match block {
+            .Ok { value } => {
+                out.push_bytes(value.bytes.view_of())
+                infos.push(value.info)
+            }
+            .Err { error } => {
+                std.sys.Stdio.eprintln("xz: ${std.text.show(error)}")
+                fail CliError.ArchiveError
+            }
+        }
+    }
+    let trailer = xz.encode_stream_trailer(infos.view_of(), check) catch {
+        e => { std.sys.Stdio.eprintln("xz: ${std.text.show(e)}"); fail CliError.ArchiveError }
+    }
+    out.push_bytes(trailer.view_of())
+    out
+}
+
+priv fn create_single(format: str, sources: Vec<sevenz.Source>, level: u64) -> Vec<u8> needs { std.sys.Stdio, std.tasks.Tasks } fails { CliError } {
+    let (_, data) = one_regular_source(sources)?
+    if format == "gzip" {
+        return encode_gzip_parallel(data, level)
+    }
+    if format == "xz" {
+        return encode_xz_parallel(data, level)?
+    }
     fail CliError.UnsupportedFormat
+}
+
+@derive(Copy)
+priv struct XzBlockTask {
+    offset: u64
+    total: u64
+    unpadded: u64
+    uncompressed: u64
+    check: u8
+}
+
+priv fn xz_check_for(id: u8) -> Option<xz.Check> {
+    if id == 0u8 { return .Some(xz.Check.None) }
+    if id == 1u8 { return .Some(xz.Check.Crc32) }
+    if id == 4u8 { return .Some(xz.Check.Crc64) }
+    if id == 10u8 { return .Some(xz.Check.Sha256) }
+    .None
+}
+
+/// Decode one XZ block by wrapping its exact block bytes in a one-block stream. XZ blocks are
+/// self-contained, so this is the unit of parallel decoding.
+priv fn decode_xz_block(data: [u8], task: XzBlockTask) -> Option<Vec<u8>> {
+    let check = match xz_check_for(task.check) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    if task.offset > data.len() || task.total > data.len() - task.offset { return .None }
+    let record = xz.BlockRecord { unpadded_size: task.unpadded, uncompressed_size: task.uncompressed }
+    let trailer = xz.encode_stream_trailer([record], check) catch { _ => return .None }
+    let header = xz.encode_stream_header(check)
+    let stream = Vec.with_capacity_u8(12u64 + task.total + trailer.len())
+    stream.push_bytes(header[0u64..12u64])
+    stream.push_bytes(data[task.offset..task.offset + task.total])
+    stream.push_bytes(trailer.view_of())
+    let out = xz.decompress(stream, task.uncompressed) catch { _ => return .None }
+    if out.len() != task.uncompressed { return .None }
+    .Some(out)
+}
+
+/// Multi-block XZ streams decode block-by-block on the task pool. If the container is a
+/// single-block stream, uses an unsupported check, or anything in the wrapper fails, fall back
+/// to the ordinary sequential decoder so correctness never depends on the parallel fast path.
+priv fn decode_xz_parallel(data: [u8], max_out: u64) -> Vec<u8> needs { std.tasks.Tasks } fails { xz.Error } {
+    let info = xz.inspect(data) catch { _ => return xz.decompress(data, max_out)? }
+    if info.blocks.len() <= 1u64 || info.uncompressed_size > max_out {
+        return xz.decompress(data, max_out)?
+    }
+    let tasks = Vec.new<XzBlockTask>()
+    for i in 0..info.blocks.len() {
+        let block = info.blocks[i]
+        tasks.push(XzBlockTask {
+            offset: block.compressed_offset,
+            total: block.total_size,
+            unpadded: block.unpadded_size,
+            uncompressed: block.uncompressed_size,
+            check: block.check,
+        })
+    }
+    let parts = std.tasks.par_map(tasks, |task| decode_xz_block(data, task))
+    let out = Vec.with_capacity_u8(info.uncompressed_size)
+    for part in move parts {
+        match part {
+            .Some(chunk) => out.push_bytes(chunk),
+            .None => return xz.decompress(data, max_out)?,
+        }
+    }
+    if out.len() != info.uncompressed_size { return xz.decompress(data, max_out)? }
+    out
 }
 
 priv fn volume_suffix_is_number(name: str, prefix: str) -> bool {
@@ -534,8 +720,8 @@ priv fn remove_existing_volumes(base: str) -> Vec<str> needs { std.sys.Fs, std.s
     removed
 }
 
-/// Write a completed archive as 7-Zip-compatible .001/.002/... volumes.
-priv fn write_volumes(base: str, bytes: [u8], size: u64, overwrite: bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+/// Write a completed archive as .001/.002/... volumes.
+priv fn write_volumes(base: str, bytes: [u8], size: u64, overwrite: bool, format: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
     if !overwrite {
         if std.sys.Fs.exists(base)? || std.sys.Fs.exists(volume_path(base, 1u64))? {
             std.sys.Stdio.eprintln("bloodzip: output already exists (use -y to replace): $base")
@@ -561,7 +747,7 @@ priv fn write_volumes(base: str, bytes: [u8], size: u64, overwrite: bool) needs 
         std.sys.Fs.write_atomic(volume_path(base, i), bytes[at..at + n])?
         at += n
     }
-    std.sys.Stdio.write_out("Created $count volumes (${total} bytes, 7z): ${volume_path(base, 1u64)} ... ${volume_path(base, count)}\n")?
+    std.sys.Stdio.write_out("Created $count volumes (${total} bytes, $format): ${volume_path(base, 1u64)} ... ${volume_path(base, count)}\n")?
 }
 
 priv fn do_create(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
@@ -572,10 +758,6 @@ priv fn do_create(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     if format != "7z" {
         if !a.password.is_empty() {
             std.sys.Stdio.eprintln("bloodzip: encryption is currently supported for 7z archives only")
-            fail CliError.Usage
-        }
-        if a.volume_bytes > 0u64 {
-            std.sys.Stdio.eprintln("bloodzip: multi-volume output is currently supported for 7z archives only")
             fail CliError.Usage
         }
     }
@@ -619,7 +801,7 @@ priv fn do_create(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         fail CliError.UnsupportedFormat
     }
     if a.volume_bytes > 0u64 {
-        write_volumes(a.archive, bytes, a.volume_bytes, a.overwrite)?
+        write_volumes(a.archive, bytes, a.volume_bytes, a.overwrite, format)?
         std.sys.Stdio.write_out("Members: ${sources.len()}\n")?
         return 0u8
     }
@@ -644,35 +826,58 @@ priv fn zip_read_options() -> zip.Options {
     }
 }
 
-priv fn read_zip(data: [u8]) -> Vec<sevenz.Entry> needs { std.sys.Stdio } fails { CliError } {
+priv fn read_zip(data: [u8]) -> Vec<sevenz.Entry> needs { std.sys.Stdio, std.tasks.Tasks } fails { CliError } {
     let opts = zip_read_options()
     let arc = zip.Archive.from_bytes_with(data, opts) catch {
         e => { std.sys.Stdio.eprintln("zip: ${std.text.show(e)}"); fail CliError.ArchiveError }
     }
-    let zentries = zip.Archive.entries(arc)
+    let zentries = zip.Archive.into_entries(arc)
+    let indices = Vec.new<u64>()
+    for i in 0..zentries.len() { indices.push(i) }
+    let decoded: Vec<Result<Vec<u8>, zip.Error>> = std.tasks.par_map(indices, |i| {
+        if zentries[i].path.ends_with("/") {
+            .Ok { value: Vec.new<u8>() }
+        } else {
+            try {
+                .Ok {
+                    value: zip.decode_payload(
+                        zentries[i].method,
+                        zentries[i].raw_compressed.view_of(),
+                        zentries[i].uncompressed_size,
+                        zentries[i].crc32,
+                        opts,
+                    )?
+                }
+            } catch {
+                e => .Err { error: e }
+            }
+        }
+    })
     let entries = Vec.new<sevenz.Entry>()
-    for i in 0..zentries.len() {
+    let i = 0u64
+    for result in move decoded {
         let raw = zentries[i].path.clone()
         let is_dir = raw.ends_with("/")
-        let decoded = if is_dir {
-            Vec.new<u8>()
-        } else {
-            zip.Archive.bytes_at(arc, i, opts) catch {
-                e => { std.sys.Stdio.eprintln("zip: ${std.text.show(e)}"); fail CliError.ArchiveError }
+        let data_i = match result {
+            .Ok { value } => value,
+            .Err { error } => {
+                std.sys.Stdio.eprintln("zip: ${std.text.show(error)}")
+                fail CliError.ArchiveError
             }
         }
         entries.push(sevenz.Entry {
             name: sanitize_name(raw)?,
-            data: decoded,
+            data: data_i,
             is_dir,
             mtime_ns: -1i64,
             crc32: zentries[i].crc32,
         })
+        i += 1u64
     }
     entries
 }
 
-priv fn read_tar(data: [u8]) -> Vec<sevenz.Entry> needs { std.sys.Stdio } fails { CliError } {
+priv fn read_tar(data: [u8]) -> Vec<sevenz.Entry> needs { std.sys.Stdio, std.tasks.Tasks } fails { CliError } {
     let r = tar.Reader.new()
     tar.Reader.push(mut r, data)
     tar.Reader.finish(mut r)
@@ -720,7 +925,7 @@ priv fn read_tar(data: [u8]) -> Vec<sevenz.Entry> needs { std.sys.Stdio } fails 
                     data: current.view_of().to_vec(),
                     is_dir,
                     mtime_ns,
-                    crc32: std.hash.crc32(current.view_of()),
+                    crc32: 0u32,
                 })
                 current.clear()
                 active = false
@@ -732,6 +937,10 @@ priv fn read_tar(data: [u8]) -> Vec<sevenz.Entry> needs { std.sys.Stdio } fails 
     tar.Reader.expect_end(mut r) catch {
         e => { std.sys.Stdio.eprintln("tar: ${std.text.show(e)}"); fail CliError.ArchiveError }
     }
+    let indices = Vec.new<u64>()
+    for i in 0..entries.len() { indices.push(i) }
+    let crcs = std.tasks.par_map(indices, |i| std.hash.crc32(entries[i].data))
+    for i in 0..entries.len() { entries[i].crc32 = crcs[i] }
     entries
 }
 
@@ -755,13 +964,13 @@ priv fn single_output_name(archive: str, format: str) -> str {
     if name.is_empty() { "output" } else { name }
 }
 
-priv fn read_single(format: str, data: [u8], archive: str) -> Vec<sevenz.Entry> needs { std.sys.Stdio } fails { CliError } {
+priv fn read_single(format: str, data: [u8], archive: str) -> Vec<sevenz.Entry> needs { std.sys.Stdio, std.tasks.Tasks } fails { CliError } {
     let decoded = if format == "gzip" {
         std.compress.gzip.decompress(data, MAX_ARCHIVE_BYTES) catch {
             e => { std.sys.Stdio.eprintln("gzip: ${std.text.show(e)}"); fail CliError.ArchiveError }
         }
     } else if format == "xz" {
-        xz.decompress(data, MAX_ARCHIVE_BYTES) catch {
+        decode_xz_parallel(data, MAX_ARCHIVE_BYTES) catch {
             e => { std.sys.Stdio.eprintln("xz: ${std.text.show(e)}"); fail CliError.ArchiveError }
         }
     } else {
@@ -799,7 +1008,10 @@ priv fn load_entries(a: Args, format: str) -> Vec<sevenz.Entry> needs { std.sys.
     }
     if format == "zip" { return read_zip(data)? }
     if format == "tar" { return read_tar(data)? }
-    if format == "xz" || format == "gzip" { return read_single(format, data, a.archive)? }
+    if format == "xz" || format == "gzip" {
+        let name = if split_volume_base(a.archive) is .Some(base) { base } else { a.archive.clone() }
+        return read_single(format, data, name)?
+    }
     fail CliError.UnsupportedFormat
 }
 
@@ -1003,11 +1215,20 @@ test "format inference covers supported extensions" {
     assert infer_format("x.7z.001")? == "7z"
     assert infer_format("x.7z.002")? == "7z"
     assert infer_format("X.7Z.001")? == "7z"
+    assert infer_format("x.zip.001")? == "zip"
+    assert infer_format("x.tar.001")? == "tar"
+    assert infer_format("x.tar.gz.001")? == "gzip"
+    assert infer_format("x.xz.001")? == "xz"
+    assert infer_format("x.gz.001")? == "gzip"
     if split_volume_base("dir/x.7z.002") is .Some(base) {
         assert base == "dir/x.7z"
     } else {
         assert false
     }
     if split_volume_base("x.7z.01") is .Some(_) { assert false }
-    if split_volume_base("x.zip.001") is .Some(_) { assert false }
+    if split_volume_base("x.zip.001") is .Some(base) {
+        assert base == "x.zip"
+    } else {
+        assert false
+    }
 }

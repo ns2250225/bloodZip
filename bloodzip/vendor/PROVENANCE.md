@@ -1,11 +1,14 @@
 # Vendored Blood packages
 
-The `zip` and `tar` directories are unmodified source subsets of the
+The `tar` directory is an unmodified source subset of the
 [anomalyco/blood](https://github.com/anomalyco/blood) repository, fetched from its
 `dev` branch when this project was created. The observed `dev` HEAD was
 `0a6ad41685f01c20a4543c9a595fdf0ed2c957b5`. Test files and test fixtures were
 omitted; each package's `README.md`, `package.blood`, and runtime `.blood` sources
 are present.
+
+The `zip` and `xz` directories are subsets from the same revision with the local optimizations
+documented below.
 
 Local optimization in the `xz` package: `xz/lzma2.blood` adds
 `lzma2_segments`, `lzma2_decode_segment` and the public
@@ -14,6 +17,12 @@ LZMA2 stream and decode the independent segments through Blood's task pool, conc
 the results in order. Existing sequential codec functions and the XZ/LZMA encoder are
 unchanged. The 7z writer in `bloodzip/app/sevenz.blood` uses the public
 `xz.encode_lzma2_raw` entry point per independent segment and concatenates their streams.
+
+Local optimization in the `zip` package: `zip/zip.blood` factors the existing ZIP entry decoder
+into a private `zip_decode_fields` helper and adds the public `decode_payload(method, raw, size,
+crc, options)` entry point. `Archive.bytes_at`/`bytes` now route through the same helper and keep
+their validation and errors unchanged. The new entry point lets the BloodZip CLI decode independent
+ZIP entries through the task pool without holding the whole `Archive` in each worker.
 
 These packages are distributed under Blood's MIT license. They are pure Blood with
 no C/FFI dependency. The project pins them as workspace-local `.Path` dependencies so

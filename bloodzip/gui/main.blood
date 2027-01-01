@@ -1,6 +1,6 @@
 namespace bloodzipgui
 
-priv const VERSION: str = "0.3.0"
+priv const VERSION: str = "0.4.0"
 /// Height of the reserved macOS titlebar strip (native traffic lights span the first 22 pt).
 priv const MAC_TITLEBAR_PT: f32 = 28.0
 priv const FORMAT_NAMES: [str; 5] = ["7z", "zip", "tar", "xz", "gzip"]
@@ -158,8 +158,8 @@ priv fn ends_ci(s: str, suffix: str) -> bool {
     true
 }
 
-priv fn is_split_volume_name(name: str) -> bool {
-    if name.len() < 7u64 { return false }
+priv fn volume_base_name(name: str) -> Option<str> {
+    if name.len() < 5u64 { return .None }
     let end = name.len()
     let dot = end
     let i = end
@@ -168,24 +168,36 @@ priv fn is_split_volume_name(name: str) -> bool {
         if b == 0x2eu8 { dot = i - 1u64; break }
         i -= 1u64
     }
-    if dot == end { return false }
-    if end - dot - 1u64 < 3u64 { return false }
+    if dot == end || dot == 0u64 { return .None }
+    if end - dot - 1u64 < 3u64 { return .None }
     for k in dot + 1u64..end {
         let b = name.byte(k)
-        if b < 48u8 || b > 57u8 { return false }
+        if b < 48u8 || b > 57u8 { return .None }
     }
-    ends_ci(name[0u64..dot], ".7z")
+    .Some(name[0u64..dot].clone())
 }
 
-priv fn is_archive_name(name: str) -> bool {
-    ends_ci(name, ".7z") || is_split_volume_name(name) || ends_ci(name, ".zip") || ends_ci(name, ".tar") ||
+priv fn is_plain_archive_name(name: str) -> bool {
+    ends_ci(name, ".7z") || ends_ci(name, ".7zip") || ends_ci(name, ".zip") || ends_ci(name, ".tar") ||
         ends_ci(name, ".xz") || ends_ci(name, ".gz") || ends_ci(name, ".tgz") ||
         ends_ci(name, ".txz")
 }
 
+priv fn is_split_volume_name(name: str) -> bool {
+    if volume_base_name(name) is .Some(base) { is_plain_archive_name(base) } else { false }
+}
+
+priv fn is_archive_name(name: str) -> bool {
+    is_plain_archive_name(name) || is_split_volume_name(name)
+}
+
+priv fn archive_stem_name(name: str) -> str {
+    if volume_base_name(name) is .Some(base) { strip_last_ext(base) } else { strip_last_ext(name) }
+}
+
 priv fn archive_kind(name: str) -> str {
-    if is_split_volume_name(name) { return "7-Zip 分卷" }
-    if ends_ci(name, ".7z") { return "7-Zip 压缩包" }
+    if is_split_volume_name(name) { return "压缩分卷" }
+    if ends_ci(name, ".7z") || ends_ci(name, ".7zip") { return "7-Zip 压缩包" }
     if ends_ci(name, ".zip") { return "ZIP 压缩包" }
     if ends_ci(name, ".tar") { return "TAR 压缩包" }
     if ends_ci(name, ".xz") || ends_ci(name, ".txz") { return "XZ 压缩包" }
@@ -802,7 +814,7 @@ priv fn prepare_extract(mut s: State) {
     let parent = parent_dir(s.archive_path.clone())
     let base = parent_dir(s.archive_path.clone())
     let leaf = leaf_name(s.archive_path.clone())
-    let stem = strip_last_ext(leaf)
+    let stem = archive_stem_name(leaf)
     let dirname = if stem.is_empty() { "已解压".clone() } else { stem }
     s.destination = std.path.join(if base.is_empty() { ".".clone() } else { base }, dirname)
     s.dialog = .Extract
@@ -891,8 +903,8 @@ priv fn run_create(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.En
             }
         }
     }
-    if fmt_ix != 0u64 && (!password.is_empty() || split_mb > 0u64) {
-        show_result(mut s, "添加到压缩包", "加密和分卷目前仅支持 7z 格式。请选择 7z，或清空密码并将分卷大小设为 0。")
+    if fmt_ix != 0u64 && !password.is_empty() {
+        show_result(mut s, "添加到压缩包", "密码加密目前仅支持 7z 格式。请选择 7z，或清空密码。分卷可用于所有格式。")
         return
     }
     let args = Vec.new<str>()
@@ -1624,7 +1636,7 @@ priv fn draw_add_dialog(s: State, mut v: ui.View<Msg>) {
             })
             v.text_box("password_lbl", "密码（可选，仅 7z）：", .Fill, .Fixed { pt: 18.0 }, label_style(mut v))
             text_field_hint(mut v, "password", "留空则不加密", s.password, |move value| Msg.SetPassword { value: move value })
-            v.text_box("split_lbl", "分卷大小（MiB，仅 7z；0 = 不分卷）：", .Fill, .Fixed { pt: 18.0 }, label_style(mut v))
+            v.text_box("split_lbl", "分卷大小（MiB，所有格式；0 = 不分卷）：", .Fill, .Fixed { pt: 18.0 }, label_style(mut v))
             text_field_hint(mut v, "split_mb", "0", s.split_mb, |move value| Msg.SetSplitSize { value: move value })
             v.text_box("secret_note", "密码使用 AES-256 加密；文件名和目录名仍可见。密码框以明文显示，请注意周围环境。", .Fill, .Hug, note_style(mut v))
             v.row("level_row", ui.Box { h: .Hug, gap: 8.0, align: .Center }, |mut v| {
@@ -1744,7 +1756,7 @@ priv fn draw_options_dialog(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_about_dialog(s: State, mut v: ui.View<Msg>) {
-    let body = "BloodZip ${VERSION}\n基于 Blood 的原生文件管理器，支持 7z、ZIP、TAR、XZ 和 gzip 压缩包。\n\n7z 容器引擎：Blood（原创实现，未使用 7-Zip C++ 引擎）。\n压缩后端：Blood xz、zip 和 tar 软件包。\n\n支持的 7z 读取编码：Copy、LZMA1、LZMA2、Deflate、Delta、BCJ 过滤器（x86、ARM、ARMThumb、ARM64、PPC、IA64、SPARC、RISC-V），以及 7zAES AES-256 解密（含加密头）。\n写入：多线程 LZMA2 或 Copy，单个固实块；可选 AES-256 数据加密与 .001 分卷。\n\n本项目为独立实现；7-Zip 是 Igor Pavlov 的商标。"
+    let body = "BloodZip ${VERSION}\n基于 Blood 的原生文件管理器，支持 7z、ZIP、TAR、XZ 和 gzip 压缩包。\n\n7z 容器引擎：Blood（原创实现，未使用 7-Zip C++ 引擎）。\n压缩后端：Blood xz、zip 和 tar 软件包。\n\n支持的 7z 读取编码：Copy、LZMA1、LZMA2、Deflate、Delta、BCJ 过滤器（x86、ARM、ARMThumb、ARM64、PPC、IA64、SPARC、RISC-V），以及 7zAES AES-256 解密（含加密头）。\n写入：7z LZMA2/Copy；ZIP/TAR 并行打包与解码；XZ 多块并行；gzip 多成员并行压缩。所有格式均可使用 .001 分卷；7z 可选 AES-256 加密。\n\n本项目为独立实现；7-Zip 是 Igor Pavlov 的商标。"
     draw_text_dialog(s, mut v, "关于 BloodZip", body, "确定")
 }
 

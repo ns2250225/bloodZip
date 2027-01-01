@@ -83,29 +83,28 @@ run_extract() {
   return 1
 }
 
-is_7z_volume() {
-  leaf=$(basename -- "$1")
-  case "$leaf" in
-    *.7[zZ].*) ;;
-    *) return 1 ;;
+is_archive_name() {
+  case "$1" in
+    *.7z|*.7Z|*.zip|*.ZIP|*.tar|*.TAR|*.xz|*.XZ|*.gz|*.GZ|*.tgz|*.TGZ|*.txz|*.TXZ) return 0 ;;
   esac
+  return 1
+}
+
+is_volume_part() {
+  leaf=$(basename -- "$1")
+  case "$leaf" in *.*) ;; *) return 1 ;; esac
   digits=${leaf##*.}
   [ "${#digits}" -ge 3 ] || return 1
   case "$digits" in
     *[!0-9]*) return 1 ;;
   esac
-  stem=${leaf%."$digits"}
-  case "$stem" in
-    *.7[zZ]) return 0 ;;
-    *) return 1 ;;
-  esac
+  base=${leaf%."$digits"}
+  [ -n "$base" ] || return 1
+  is_archive_name "$base"
 }
 
 is_archive() {
-  case "$1" in
-    *.7z|*.7Z|*.zip|*.ZIP|*.tar|*.TAR|*.xz|*.XZ|*.gz|*.GZ|*.tgz|*.TGZ|*.txz|*.TXZ) return 0 ;;
-  esac
-  is_7z_volume "$1"
+  is_archive_name "$1" || is_volume_part "$1"
 }
 
 if [ "$#" -eq 0 ]; then
@@ -126,7 +125,7 @@ case "$action" in
       is_archive "$path" || continue
       parent=$(dirname -- "$path")
       leaf=$(basename -- "$path")
-      if is_7z_volume "$path"; then
+      if is_volume_part "$path"; then
         stem=${leaf%.*}
         stem=${stem%.*}
       else

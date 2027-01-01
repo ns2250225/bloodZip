@@ -43,7 +43,7 @@ done > "$IN/big.txt"
 printf '\000\001\002\003\004\005\006\007' > "$IN/raw.bin"
 
 "$BIN" --version > "$TMP/version.txt"
-grep 'BloodZip 0.3.0' "$TMP/version.txt" >/dev/null
+grep 'BloodZip 0.4.0' "$TMP/version.txt" >/dev/null
 ok "prints version"
 "$BIN" --help > "$TMP/help.txt" 2>&1
 grep 'bloodzip a ARCHIVE' "$TMP/help.txt" >/dev/null
@@ -116,7 +116,7 @@ for spec in "zip:zip" "tar:tar"; do
   mkdir -p "$TMP/out-$fmt"
   "$BIN" x "$ARC" -o "$TMP/out-$fmt" >/dev/null
   diff -r "$IN" "$TMP/out-$fmt" >/dev/null
-  ok "$fmt round trip, list, integrity test and extraction"
+  ok "$fmt parallel round trip, list, integrity test and extraction"
   if [ -n "$ZZ" ]; then
     "$ZZ" t "$ARC" >/dev/null
     ok "official 7-Zip accepts BloodZip $fmt archive"
@@ -217,12 +217,10 @@ fi
 
 expect_fail "password encryption is refused for non-7z archives" \
   "$BIN" a "$TMP/refused.zip" -psecret hello.txt
-expect_fail "split volumes are refused for non-7z archives" \
-  "$BIN" a "$TMP/refused-volume.zip" -v64k hello.txt
-if [ -e "$TMP/refused.zip" ] || [ -e "$TMP/refused-volume.zip" ]; then
-  fail "unsupported encryption/volume options created an output"
+if [ -e "$TMP/refused.zip" ]; then
+  fail "unsupported encryption options created an output"
 fi
-ok "non-7z encryption and volume refusals leave no output"
+ok "non-7z encryption refusal leaves no output"
 
 expect_fail "overwrite without -y is refused" "$BIN" x "$TMP/roundtrip-6.7z" -o "$TMP/out-6"
 "$BIN" x "$TMP/roundtrip-6.7z" -o "$TMP/out-6" -y >/dev/null
@@ -288,5 +286,59 @@ if [ -n "$ZZ" ]; then
   "$ZZ" t "$TMP/parallel.7z" >/dev/null
 fi
 ok "parallel LZMA2 segments round trip and official 7-Zip test"
+
+# Parallel XZ: a >3 MiB file becomes multiple independent XZ blocks. Both compression and
+# extraction use the task pool; a BLOOD_THREADS=1 run still exercises the sequential path.
+BLOOD_THREADS=4 "$BIN" a "$TMP/parallel.xz" "$TMP/parallel-in/big.txt" -mx=6 -y >/dev/null
+BLOOD_THREADS=4 "$BIN" t "$TMP/parallel.xz" >/dev/null
+mkdir -p "$TMP/parallel-xz-out"
+BLOOD_THREADS=4 "$BIN" x "$TMP/parallel.xz" -o "$TMP/parallel-xz-out" -y >/dev/null
+cmp "$TMP/parallel-in/big.txt" "$TMP/parallel-xz-out/parallel"
+BLOOD_THREADS=1 "$BIN" a "$TMP/parallel-one.xz" "$TMP/parallel-in/big.txt" -mx=6 -y >/dev/null
+"$BIN" t "$TMP/parallel-one.xz" >/dev/null
+if [ -n "$ZZ" ]; then
+  "$ZZ" t "$TMP/parallel.xz" >/dev/null
+fi
+ok "multi-block XZ parallel compression and parallel extraction round trip"
+
+# Parallel gzip: large input becomes concatenated gzip members, all standard decoders accept it.
+BLOOD_THREADS=4 "$BIN" a "$TMP/parallel.gz" "$TMP/parallel-in/big.txt" -mx=6 -y >/dev/null
+BLOOD_THREADS=4 "$BIN" t "$TMP/parallel.gz" >/dev/null
+mkdir -p "$TMP/parallel-gzip-out"
+BLOOD_THREADS=4 "$BIN" x "$TMP/parallel.gz" -o "$TMP/parallel-gzip-out" -y >/dev/null
+cmp "$TMP/parallel-in/big.txt" "$TMP/parallel-gzip-out/parallel"
+if command -v gzip >/dev/null 2>&1; then
+  gzip -t "$TMP/parallel.gz"
+fi
+if [ -n "$ZZ" ]; then
+  "$ZZ" t "$TMP/parallel.gz" >/dev/null
+fi
+ok "multi-member gzip parallel compression and round trip extraction"
+
+# Split volumes for every archive format: create, detect from .001/.002 and extract.
+head -c 400000 /dev/urandom > "$TMP/volume-in.bin"
+for fmt in zip tar xz gz; do
+  base="$TMP/vol-$fmt.$fmt"
+  BLOOD_THREADS=4 "$BIN" a "$base" "$TMP/volume-in.bin" "-t$fmt" -mx=6 -v64k -y >/dev/null
+  if [ ! -f "$base.001" ] || [ ! -f "$base.002" ] || [ -e "$base" ]; then
+    fail "$fmt split output did not create .001/.002 parts without a base archive"
+  fi
+  "$BIN" t "$base.001" >/dev/null
+  "$BIN" t "$base.002" >/dev/null
+  mkdir -p "$TMP/vol-$fmt-out"
+  "$BIN" x "$base.002" -o "$TMP/vol-$fmt-out" -y >/dev/null
+  case "$fmt" in
+    zip|tar) cmp "$TMP/volume-in.bin" "$TMP/vol-$fmt-out/volume-in.bin" ;;
+    *) cmp "$TMP/volume-in.bin" "$TMP/vol-$fmt-out/vol-$fmt" ;;
+  esac
+  if [ "$fmt" = zip ] && [ -n "$ZZ" ]; then
+    "$ZZ" t "$base.001" >/dev/null
+  fi
+  if [ "$fmt" = gz ]; then
+    ok "gzip split volumes round trip from .001 and .002"
+  else
+    ok "$fmt split volumes round trip from .001 and .002"
+  fi
+done
 
 printf '\nPASS %d checks\n' "$PASS"
