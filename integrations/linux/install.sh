@@ -71,6 +71,13 @@ exec "$helper" $action "\$@"
 EOF
     chmod +x "$nautilus/$name"
   done
+  if [ -x "$INSTALL/bloodzip-gui" ]; then
+    cat > "$nautilus/BloodZip - 添加到压缩包…" <<EOF
+#!/bin/sh
+exec "$INSTALL/bloodzip-gui" --add-to-archive "\$@"
+EOF
+    chmod +x "$nautilus/BloodZip - 添加到压缩包…"
+  fi
 fi
 
 # KDE Dolphin service menus.
@@ -110,6 +117,21 @@ Exec="$helper" compress-7z %F
 Name=Compress to ZIP with BloodZip
 Exec="$helper" compress-zip %F
 EOF
+if [ -x "$INSTALL/bloodzip-gui" ]; then
+  cat > "$kde/bloodzip-add.desktop" <<EOF
+[Desktop Entry]
+Type=Service
+ServiceTypes=KonqPopupMenu/Plugin
+MimeType=inode/directory;all/allfiles;
+Actions=AddToArchive;
+X-KDE-Priority=TopLevel
+X-KDE-Submenu=BloodZip
+
+[Desktop Action AddToArchive]
+Name=添加到压缩包… (BloodZip)
+Exec="$INSTALL/bloodzip-gui" --add-to-archive %F
+EOF
+fi
 
 # Nemo actions.
 nemo="$HOME/.local/share/nemo/actions"
@@ -135,6 +157,18 @@ Icon-Name=archive-insert
 Selection=any
 Extensions=any;
 EOF
+  if [ -x "$INSTALL/bloodzip-gui" ]; then
+    cat > "$nemo/bloodzip-add.nemo_action" <<EOF
+[Nemo Action]
+Active=true
+Name=添加到压缩包… (BloodZip)
+Comment=Open the BloodZip Add dialog for format, 7z password and split volume options
+Exec="$INSTALL/bloodzip-gui" --add-to-archive %F
+Icon-Name=archive-insert
+Selection=any
+Extensions=any;
+EOF
+  fi
 fi
 
 # Desktop entry and MIME registration only when a real Linux GUI binary was packaged.
@@ -164,6 +198,9 @@ Context menu entry points:
   GNOME Files/Nautilus: right-click > Scripts > BloodZip - ...
   Dolphin: right-click > BloodZip > Extract/Compress actions
   Nemo: right-click > Extract Here/Compress to 7z with BloodZip
+  Add to Archive: "BloodZip - 添加到压缩包…" (Nautilus), BloodZip > "添加到压缩包…"
+    (Dolphin), or "添加到压缩包… (BloodZip)" (Nemo); opens the GUI Add dialog for
+    format, 7z AES-256 password and split volume size. Requires the GUI to be installed.
   MIME association: registered when $INSTALL/bloodzip-gui is present
 
 Desktop context menus differ between Linux file managers; this installer supplies native menus

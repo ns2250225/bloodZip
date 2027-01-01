@@ -1,6 +1,6 @@
 namespace bloodzipgui
 
-priv const VERSION: str = "0.2.0"
+priv const VERSION: str = "0.3.0"
 /// Height of the reserved macOS titlebar strip (native traffic lights span the first 22 pt).
 priv const MAC_TITLEBAR_PT: f32 = 28.0
 priv const FORMAT_NAMES: [str; 5] = ["7z", "zip", "tar", "xz", "gzip"]
@@ -25,6 +25,7 @@ priv enum DialogKind {
     Options
     ConfirmDelete
     Result
+    Password
 }
 
 @derive(Copy, Eq)
@@ -57,6 +58,9 @@ priv enum Msg {
     SetArchiveName { value: str }
     SetDestination { value: str }
     SetFolderName { value: str }
+    SetPassword { value: str }
+    SetSplitSize { value: str }
+    SetUnlockPassword { value: str }
     SetAddFormat(u64)
     LevelDown
     LevelUp
@@ -92,6 +96,9 @@ priv struct State {
     mode: Mode = .Local
     local_dir: str = ""
     archive_path: str = ""
+    archive_password: str = ""
+    unlock_password: str = ""
+    unlock_path: str = ""
     archive_prefix: str = ""
     archive_items: Vec<Row> = []
     rows: Vec<Row> = []
@@ -101,6 +108,8 @@ priv struct State {
     menu: u8 = 0u8
     dialog: DialogKind = .None
     archive_name: str = ""
+    password: str = ""
+    split_mb: str = "0"
     destination: str = ""
     folder_name: str = ""
     add_format: u64 = 0u64
@@ -150,13 +159,13 @@ priv fn ends_ci(s: str, suffix: str) -> bool {
 }
 
 priv fn is_archive_name(name: str) -> bool {
-    ends_ci(name, ".7z") || ends_ci(name, ".zip") || ends_ci(name, ".tar") ||
+    ends_ci(name, ".7z") || ends_ci(name, ".7z.001") || ends_ci(name, ".zip") || ends_ci(name, ".tar") ||
         ends_ci(name, ".xz") || ends_ci(name, ".gz") || ends_ci(name, ".tgz") ||
         ends_ci(name, ".txz")
 }
 
 priv fn archive_kind(name: str) -> str {
-    if ends_ci(name, ".7z") { return "7-Zip 压缩包" }
+    if ends_ci(name, ".7z") || ends_ci(name, ".7z.001") { return "7-Zip 压缩包" }
     if ends_ci(name, ".zip") { return "ZIP 压缩包" }
     if ends_ci(name, ".tar") { return "TAR 压缩包" }
     if ends_ci(name, ".xz") || ends_ci(name, ".txz") { return "XZ 压缩包" }
@@ -307,11 +316,7 @@ priv fn find_cli() -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fai
     "bloodzip"
 }
 
-priv fn run_cli(cli: str, args: Vec<str>, cwd: str) -> RunResult needs { std.sys.Process } fails { std.sys.IoError } {
-    let argv = Vec.new<str>()
-    argv.push(cli.clone())
-    for i in 0..args.len() { argv.push(args[i].clone()) }
-    let cmd = std.sys.argv_command(argv)
+priv fn execute_cli(mut cmd: std.sys.Command, cwd: str) -> RunResult needs { std.sys.Process } fails { std.sys.IoError } {
     cmd.stdout = .Capture
     cmd.stderr = .Capture
     if !cwd.is_empty() { cmd.cwd = cwd.clone() }
@@ -322,6 +327,39 @@ priv fn run_cli(cli: str, args: Vec<str>, cwd: str) -> RunResult needs { std.sys
         _ => 255u8
     }
     RunResult { ok: code == 0u8, stdout: out.stdout.clone(), stderr: out.stderr.clone(), code }
+}
+
+priv fn run_cli(cli: str, args: Vec<str>, cwd: str) -> RunResult needs { std.sys.Process } fails { std.sys.IoError } {
+    let argv = Vec.new<str>()
+    argv.push(cli.clone())
+    for i in 0..args.len() { argv.push(args[i].clone()) }
+    execute_cli(mut std.sys.argv_command(argv), cwd)?
+}
+
+/// Run the CLI with BLOODZIP_PASSWORD in the child environment so the password never appears in argv.
+priv fn run_cli_password(cli: str, args: Vec<str>, cwd: str, password: str) -> RunResult needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let argv = Vec.new<str>()
+    argv.push(cli.clone())
+    for i in 0..args.len() { argv.push(args[i].clone()) }
+    let cmd = std.sys.argv_command(argv)
+    if !password.is_empty() {
+        let env = Vec.new<str>()
+        let vars = std.sys.Env.vars()
+        for i in 0..vars.len() {
+            let (name, value) = vars[i]
+            if name != "BLOODZIP_PASSWORD" {
+                let entry = name.clone()
+                entry.push("=")
+                entry.push(value.clone())
+                env.push(entry)
+            }
+        }
+        let secret = "BLOODZIP_PASSWORD=".clone()
+        secret.push(password.clone())
+        env.push(secret)
+        cmd.env = .Some(env)
+    }
+    execute_cli(mut cmd, cwd)?
 }
 
 priv fn cli_error_text(res: RunResult) -> str {
@@ -448,6 +486,7 @@ priv fn load_local(mut s: State, path: str) needs { std.sys.Fs } fails { std.sys
     s.mode = .Local
     s.local_dir = path.clone()
     s.archive_path = ""
+    s.archive_password = ""
     s.archive_prefix = ""
     s.archive_items = Vec.new<Row>()
     s.rows = rows
@@ -523,14 +562,27 @@ priv fn rebuild_archive(mut s: State) {
     }
 }
 
-priv fn open_archive(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn prompt_archive_password(mut s: State, path: str) {
+    s.unlock_path = path.clone()
+    s.unlock_password = s.archive_password.clone()
+    s.dialog = .Password
+    s.menu = 0u8
+    s.status = "压缩包已加密，请输入密码"
+}
+
+priv fn open_archive(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let args = Vec.new<str>()
     args.push("l")
     args.push(path.clone())
     args.push("--json")
-    let res = run_cli(s.cli.clone(), args, "")?
+    let res = run_cli_password(s.cli.clone(), args, "", s.archive_password.clone())?
     if !res.ok {
-        show_result(mut s, "无法打开压缩包", cli_error_text(res))
+        let detail = cli_error_text(res)
+        if std.text.contains(detail, "password") || std.text.contains(detail, "encrypted") {
+            prompt_archive_password(mut s, path)
+            return false
+        }
+        show_result(mut s, "无法打开压缩包", detail)
         return false
     }
     let parsed = std.json.decode<Vec<ArchiveListEntry>>(res.stdout) catch {
@@ -565,6 +617,8 @@ priv fn open_archive(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sy
     }
     s.mode = .Archive
     s.archive_path = path.clone()
+    s.unlock_password = ""
+    s.unlock_path = ""
     s.archive_prefix = ""
     s.archive_items = items
     s.address = path.clone()
@@ -594,7 +648,7 @@ priv fn go_up(mut s: State) needs { std.sys.Fs } fails { std.sys.IoError } {
     load_local(mut s, parent)?
 }
 
-priv fn refresh_view(mut s: State) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn refresh_view(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     s.menu = 0u8
     if s.mode == .Archive {
         let prefix = s.archive_prefix.clone()
@@ -608,7 +662,7 @@ priv fn refresh_view(mut s: State) needs { std.sys.Fs, std.sys.Process } fails {
     load_local(mut s, s.local_dir.clone())?
 }
 
-priv fn go_path(mut s: State, raw: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn go_path(mut s: State, raw: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     s.menu = 0u8
     let base = if s.mode == .Local {
         s.local_dir.clone()
@@ -640,7 +694,7 @@ priv fn go_path(mut s: State, raw: str) needs { std.sys.Fs, std.sys.Process } fa
     }
 }
 
-priv fn open_row_at(mut s: State, ix: u64) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn open_row_at(mut s: State, ix: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     if ix >= s.rows.len() { return }
     s.menu = 0u8
     if s.mode == .Archive {
@@ -668,7 +722,7 @@ priv fn open_row_at(mut s: State, ix: u64) needs { std.sys.Fs, std.sys.Process }
     }
 }
 
-priv fn open_selected(mut s: State) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn open_selected(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     s.menu = 0u8
     let count = selected_count(s)
     if count != 1u64 {
@@ -714,6 +768,8 @@ priv fn prepare_add(mut s: State) {
     filename.push(".7z")
     s.archive_name = std.path.join(s.local_dir.clone(), filename)
     s.add_format = 0u64
+    s.password = ""
+    s.split_mb = "0"
     s.dialog = .Add
 }
 
@@ -787,7 +843,7 @@ priv fn delete_any(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
-priv fn run_create(mut s: State) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn run_create(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let selected_n = selected_count(s)
     let inputs = Vec.new<str>()
     for i in 0..s.rows.len() {
@@ -803,6 +859,22 @@ priv fn run_create(mut s: State) needs { std.sys.Fs, std.sys.Process } fails { s
         return
     }
     let fmt_ix = if s.add_format < 5u64 { s.add_format } else { 0u64 }
+    let password = s.password.clone()
+    let split_spec = s.split_mb.trim().clone()
+    let split_mb = if split_spec.is_empty() {
+        0u64
+    } else {
+        std.num.parse_u64(split_spec) catch {
+            _ => {
+                show_result(mut s, "添加到压缩包", "分卷大小必须是非负整数（单位 MiB），0 表示不分卷。")
+                return
+            }
+        }
+    }
+    if fmt_ix != 0u64 && (!password.is_empty() || split_mb > 0u64) {
+        show_result(mut s, "添加到压缩包", "加密和分卷目前仅支持 7z 格式。请选择 7z，或清空密码并将分卷大小设为 0。")
+        return
+    }
     let args = Vec.new<str>()
     args.push("a")
     args.push(target.clone())
@@ -814,18 +886,28 @@ priv fn run_create(mut s: State) needs { std.sys.Fs, std.sys.Process } fails { s
     std.text.push_u64(mut level_flag, s.level)
     args.push(level_flag)
     args.push("-y")
+    if split_mb > 0u64 {
+        let volume_flag = "-v"
+        std.text.push_u64(mut volume_flag, split_mb)
+        volume_flag.push("m")
+        args.push(volume_flag)
+    }
     let cwd = s.local_dir.clone()
-    let res = run_cli(s.cli.clone(), args, cwd)?
+    let secret = if fmt_ix == 0u64 { password.clone() } else { "".clone() }
+    let res = run_cli_password(s.cli.clone(), args, cwd, secret)?
     if !res.ok {
         show_result(mut s, "添加到压缩包失败", cli_error_text(res))
         return
     }
     s.dialog = .None
     load_local(mut s, s.local_dir.clone())?
-    s.status = "已创建 ${target}（${inputs.len()} 个项目，压缩级别 ${s.level}）"
+    let extras = ""
+    if !password.is_empty() { extras.push("，AES-256 加密") }
+    if split_mb > 0u64 { extras.push("，分卷 ${split_mb} MiB") }
+    s.status = "已创建 ${target}（${inputs.len()} 个项目，压缩级别 ${s.level}${extras}）"
 }
 
-priv fn run_extract(mut s: State) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn run_extract(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let base = parent_dir(s.archive_path.clone())
     let base_dir = if base.is_empty() { ".".clone() } else { base }
     let dest = resolve_from(base_dir, s.destination.trim())
@@ -839,7 +921,7 @@ priv fn run_extract(mut s: State) needs { std.sys.Fs, std.sys.Process } fails { 
     args.push("-o")
     args.push(dest.clone())
     if s.overwrite { args.push("-y") }
-    let res = run_cli(s.cli.clone(), args, "")?
+    let res = run_cli_password(s.cli.clone(), args, "", s.archive_password.clone())?
     if !res.ok {
         show_result(mut s, "解压失败", cli_error_text(res))
         return
@@ -854,7 +936,7 @@ priv fn run_extract(mut s: State) needs { std.sys.Fs, std.sys.Process } fails { 
     }
 }
 
-priv fn run_test(mut s: State) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn run_test(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     if s.mode != .Archive {
         s.status = "打开压缩包后才能测试"
         return
@@ -862,7 +944,7 @@ priv fn run_test(mut s: State) needs { std.sys.Fs, std.sys.Process } fails { std
     let args = Vec.new<str>()
     args.push("t")
     args.push(s.archive_path.clone())
-    let res = run_cli(s.cli.clone(), args, "")?
+    let res = run_cli_password(s.cli.clone(), args, "", s.archive_password.clone())?
     let body = if res.ok { "校验通过\n\n" } else { "测试失败（退出码 ${res.code}）\n\n" }
     if !res.stdout.trim().is_empty() { body.push(res.stdout) }
     if !res.stderr.trim().is_empty() {
@@ -936,7 +1018,7 @@ priv fn apply_format_choice(mut s: State, ix: u64) {
     s.archive_name = replace_ext(s.archive_name, FORMAT_EXTS[ix])
 }
 
-priv fn handle_action(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn handle_action(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     s.menu = 0u8
     match action {
         .OpenSelected => open_selected(mut s)?
@@ -969,7 +1051,7 @@ priv fn handle_action(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) need
     }
 }
 
-priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     match msg {
         .Do(action) => handle_action(mut s, action, mut cmds)?
         .ToggleMenu(n) => {
@@ -997,6 +1079,9 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.
         .SetArchiveName { value } => s.archive_name = value.clone()
         .SetDestination { value } => s.destination = value.clone()
         .SetFolderName { value } => s.folder_name = value.clone()
+        .SetPassword { value } => s.password = value.clone()
+        .SetSplitSize { value } => s.split_mb = value.clone()
+        .SetUnlockPassword { value } => s.unlock_password = value.clone()
         .SetAddFormat(ix) => apply_format_choice(mut s, ix)
         .LevelDown => { if s.level > 0u64 { s.level -= 1u64 } }
         .LevelUp => { if s.level < 9u64 { s.level += 1u64 } }
@@ -1014,12 +1099,21 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.
                 .Info => s.dialog = .None
                 .About => s.dialog = .None
                 .Result => s.dialog = .None
+                .Password => {
+                    let path = s.unlock_path.clone()
+                    s.archive_password = s.unlock_password.clone()
+                    s.unlock_password = ""
+                    s.dialog = .None
+                    let _ = open_archive(mut s, path)?
+                }
                 .None => {}
             }
         }
         .CancelDialog => {
             s.pending_paths = Vec.new<str>()
             s.pending_names = Vec.new<str>()
+            s.unlock_password = ""
+            s.unlock_path = ""
             s.dialog = .None
             s.menu = 0u8
         }
@@ -1152,6 +1246,12 @@ priv fn text_field(mut v: ui.View<Msg>, key: str, value: str, send: |move str| -
     let fs = field_style(mut v)
     let font = ui.Font.sized(12.5, ui.FACE_REGULAR)
     v.field(key, key, value, ui.FieldSpec { style: fs, font: .Some(font), h: .Fixed { pt: 28.0 } }, send)
+}
+
+priv fn text_field_hint(mut v: ui.View<Msg>, key: str, hint: str, value: str, send: |move str| -> Msg) {
+    let fs = field_style(mut v)
+    let font = ui.Font.sized(12.5, ui.FACE_REGULAR)
+    v.field(key, hint, value, ui.FieldSpec { style: fs, font: .Some(font), h: .Fixed { pt: 28.0 } }, send)
 }
 
 priv fn check_row(mut v: ui.View<Msg>, key: str, label: str, checked: bool, move msg: Msg) {
@@ -1502,6 +1602,11 @@ priv fn draw_add_dialog(s: State, mut v: ui.View<Msg>) {
                     format_choice(mut v, "fmt-${i}", FORMAT_LABELS[i], i, s.add_format == i)
                 }
             })
+            v.text_box("password_lbl", "密码（可选，仅 7z）：", .Fill, .Fixed { pt: 18.0 }, label_style(mut v))
+            text_field_hint(mut v, "password", "留空则不加密", s.password, |move value| Msg.SetPassword { value: move value })
+            v.text_box("split_lbl", "分卷大小（MiB，仅 7z；0 = 不分卷）：", .Fill, .Fixed { pt: 18.0 }, label_style(mut v))
+            text_field_hint(mut v, "split_mb", "0", s.split_mb, |move value| Msg.SetSplitSize { value: move value })
+            v.text_box("secret_note", "密码使用 AES-256 加密；文件名和目录名仍可见。密码框以明文显示，请注意周围环境。", .Fill, .Hug, note_style(mut v))
             v.row("level_row", ui.Box { h: .Hug, gap: 8.0, align: .Center }, |mut v| {
                 v.text_box("level_lbl", "压缩级别：", .Hug, .Fixed { pt: 20.0 }, label_style(mut v))
                 dialog_button(mut v, "lv_minus", "-", false, Msg.LevelDown)
@@ -1529,6 +1634,20 @@ priv fn draw_extract_dialog(s: State, mut v: ui.View<Msg>) {
             check_row(mut v, "open_after", "解压后打开目标文件夹", s.open_after, Msg.ToggleOpenAfter)
         })
         dialog_footer(mut v, "解压")
+    })
+}
+
+priv fn draw_password_dialog(s: State, mut v: ui.View<Msg>) {
+    let panel_st = panel_style(mut v)
+    v.col("password_panel", ui.Box { w: .Fixed { pt: 560.0 }, h: .Hug, style: panel_st }, |mut v| {
+        dialog_title(mut v, "输入密码")
+        v.col("password_body", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: body_style(mut v) }, |mut v| {
+            v.text_box("password_archive", "压缩包：${clip_text(s.unlock_path, 120u64)}", .Fill, .Hug, note_style(mut v))
+            v.text_box("password_lbl", "该 7z 压缩包已加密（AES-256），请输入密码：", .Fill, .Fixed { pt: 18.0 }, label_style(mut v))
+            text_field_hint(mut v, "unlock_password", "密码", s.unlock_password, |move value| Msg.SetUnlockPassword { value: move value })
+            v.text_box("password_note", "密码仅用于本次打开、校验和解压；密码框以明文显示，不会写入压缩包或磁盘。", .Fill, .Hug, note_style(mut v))
+        })
+        dialog_footer(mut v, "打开")
     })
 }
 
@@ -1605,7 +1724,7 @@ priv fn draw_options_dialog(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_about_dialog(s: State, mut v: ui.View<Msg>) {
-    let body = "BloodZip ${VERSION}\n基于 Blood 的原生文件管理器，支持 7z、ZIP、TAR、XZ 和 gzip 压缩包。\n\n7z 容器引擎：Blood（原创实现，未使用 7-Zip C++ 引擎）。\n压缩后端：Blood xz、zip 和 tar 软件包。\n\n支持的 7z 读取编码：Copy、LZMA1、LZMA2、Deflate、Delta 和 BCJ 过滤器（x86、ARM、ARMThumb、ARM64、PPC、IA64、SPARC、RISC-V）。\n写入：多线程 LZMA2 或 Copy，单个固实块。\n\n本项目为独立实现；7-Zip 是 Igor Pavlov 的商标。"
+    let body = "BloodZip ${VERSION}\n基于 Blood 的原生文件管理器，支持 7z、ZIP、TAR、XZ 和 gzip 压缩包。\n\n7z 容器引擎：Blood（原创实现，未使用 7-Zip C++ 引擎）。\n压缩后端：Blood xz、zip 和 tar 软件包。\n\n支持的 7z 读取编码：Copy、LZMA1、LZMA2、Deflate、Delta、BCJ 过滤器（x86、ARM、ARMThumb、ARM64、PPC、IA64、SPARC、RISC-V），以及 7zAES AES-256 解密（含加密头）。\n写入：多线程 LZMA2 或 Copy，单个固实块；可选 AES-256 数据加密与 .001 分卷。\n\n本项目为独立实现；7-Zip 是 Igor Pavlov 的商标。"
     draw_text_dialog(s, mut v, "关于 BloodZip", body, "确定")
 }
 
@@ -1624,6 +1743,7 @@ priv fn draw_dialog_overlay(s: State, mut v: ui.View<Msg>) {
             match s.dialog {
                 .Add => draw_add_dialog(s, mut v),
                 .Extract => draw_extract_dialog(s, mut v),
+                .Password => draw_password_dialog(s, mut v),
                 .NewFolder => draw_name_dialog(s, mut v, "新建文件夹", "文件夹名称：", "创建"),
                 .Rename => draw_name_dialog(s, mut v, "重命名", "新名称：", "重命名"),
                 .ConfirmDelete => draw_confirm_delete(s, mut v),
@@ -1696,6 +1816,22 @@ priv fn initial_path() -> str needs { std.sys.Env } {
     env_var("HOME")
 }
 
+/// Paths passed by the "Add to Archive" file-manager entry: bloodzip-gui --add-to-archive PATH...
+priv fn add_to_archive_paths() -> Vec<str> needs { std.sys.Env } {
+    let args = std.os.args()
+    let out = Vec.new<str>()
+    let active = false
+    for i in 0..args.len() {
+        if active {
+            if args[i].starts_with("--") { break }
+            out.push(args[i].clone())
+        } else if args[i] == "--add-to-archive" {
+            active = true
+        }
+    }
+    out
+}
+
 priv fn apply_startup_state(mut s: State) needs { std.sys.Env } {
     let sel = env_var("BLOODZIP_GUI_SELECT")
     if !sel.is_empty() {
@@ -1746,6 +1882,45 @@ priv fn initial_state() -> State needs { std.sys.Fs, std.sys.Process, std.sys.En
     let base_env = env_var("PWD")
     let home = env_var("HOME")
     let base = if !base_env.is_empty() { base_env } else if !home.is_empty() { home } else { ".".clone() }
+    let add_paths = add_to_archive_paths()
+    if add_paths.len() > 0u64 {
+        let first = resolve_from(base.clone(), add_paths[0u64].clone())
+        let parent = parent_dir(first.clone())
+        let dir = if parent.is_empty() { base.clone() } else { parent }
+        let _ = load_local(mut s, dir.clone()) catch {
+            e => { show_result(mut s, "无法打开文件夹", std.text.show(e)); return s }
+        }
+        clear_selection(mut s)
+        let wanted = 0u64
+        let skipped = 0u64
+        let here = std.path.normalize(dir.clone())
+        for i in 0..add_paths.len() {
+            let p = resolve_from(base.clone(), add_paths[i].clone())
+            let p_parent = parent_dir(p.clone())
+            let p_dir = if p_parent.is_empty() { base.clone() } else { p_parent }
+            if std.path.normalize(p_dir) != here {
+                skipped += 1u64
+                continue
+            }
+            let leaf = leaf_name(p)
+            for j in 0..s.rows.len() {
+                if s.rows[j].name == leaf {
+                    s.selected[j] = true
+                    wanted += 1u64
+                }
+            }
+        }
+        if wanted == 0u64 {
+            show_result(mut s, "添加到压缩包", "右键菜单传入的项目不在当前文件夹中，或已被移动。")
+            return s
+        }
+        prepare_add(mut s)
+        s.status = "已选择 ${wanted} 个来自右键菜单的项目；可设置 7z 密码与分卷。"
+        if skipped > 0u64 {
+            s.status = "${s.status} 已忽略 ${skipped} 个其他文件夹中的项目。"
+        }
+        return s
+    }
     let raw = initial_path()
     let target = resolve_from(base, if raw.is_empty() { base.clone() } else { raw })
     let target = if target.is_empty() { base.clone() } else { target }

@@ -167,6 +167,36 @@ static void RunCLI(NSArray<NSString *> *arguments) {
     }
 }
 
+// Opens the GUI Add dialog with every selected item preselected, so the user can choose the
+// archive name, format, 7z AES-256 password and split volume size before creating it.
+- (void)addToArchive:(NSPasteboard *)pasteboard
+            userData:(NSString *)userData
+               error:(NSString **)error {
+    NSArray<NSURL *> *urls = SelectedURLs(pasteboard);
+    if (urls.count == 0) {
+        if (error) *error = @"Select at least one file or folder.";
+        return;
+    }
+    NSString *gui = [[NSBundle mainBundle] pathForResource:@"bloodzip-gui" ofType:nil];
+    if (gui.length == 0) {
+        if (error) *error = @"The BloodZip GUI helper is missing.";
+        return;
+    }
+    NSMutableArray<NSString *> *arguments = [NSMutableArray arrayWithObject:@"--add-to-archive"];
+    for (NSURL *url in urls) [arguments addObject:url.path];
+    NSTask *task = [[NSTask alloc] init];
+    task.executableURL = [NSURL fileURLWithPath:gui];
+    task.arguments = arguments;
+    NSError *launchError = nil;
+    @try {
+        if (![task launchAndReturnError:&launchError]) {
+            if (error) *error = launchError.localizedDescription ?: @"Could not launch BloodZip.";
+        }
+    } @catch (NSException *exception) {
+        if (error) *error = exception.reason ?: @"Could not launch BloodZip.";
+    }
+}
+
 - (void)compressTo:(NSString *)extension
              flavor:(NSString *)flavor
               error:(NSString **)error
@@ -228,6 +258,9 @@ int main(int argc, const char *argv[]) {
         gDelegate = [[BloodZipServiceDelegate alloc] init];
         app.delegate = gDelegate;
         [app setServicesProvider:gDelegate];
+        // Updating an installed app can otherwise leave the Services menu showing the old list
+        // until logout. Ask the system to rescan the provider's declared NSServices now.
+        NSUpdateDynamicServices();
         [app run];
     }
     return 0;

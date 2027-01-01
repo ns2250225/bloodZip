@@ -39,7 +39,8 @@ Finder context menu:
   Right-click a file/folder in Finder and open Services (or Quick Actions).
   Look for "Extract Here with BloodZip", "Extract to Folder with BloodZip",
   "Compress to 7z with BloodZip", "Compress to ZIP with BloodZip" and
-  "Open with BloodZip".
+  "Open with BloodZip". For configurable 7z encryption and split volumes, choose
+  "添加到压缩包… (BloodZip)" to open the Add dialog with the selection.
 
 If no entries appear, enable them once in System Settings > Keyboard > Keyboard Shortcuts >
 Services (or restart Finder). macOS exposes third-party Finder actions under the system

@@ -38,6 +38,10 @@ File-manager entry points:
   * GNOME Files (Nautilus): right-click > Scripts > "BloodZip - Extract Here" etc.
   * KDE Dolphin: right-click > BloodZip > Extract Here / Extract to Folder / Compress to 7z / ZIP
   * Nemo: right-click > Extract Here with BloodZip / Compress to 7z with BloodZip
+  * Add to Archive (when the GUI is installed): "BloodZip - 添加到压缩包…" in Nautilus,
+    BloodZip > "添加到压缩包…" in Dolphin, or "添加到压缩包… (BloodZip)" in Nemo.
+    It opens the GUI Add dialog with the selected items, where the archive format,
+    optional 7z AES-256 password and split volume size (MiB) can be chosen.
 
 The menu scripts call the bundled CLI and never shell out to 7-Zip.
 
@@ -49,8 +53,11 @@ Notes and limitations
   * Existing output files are never silently overwritten by the context-menu helper;
     it runs the CLI without -y and reports refusal as an error.
   * The GUI uses one synchronous worker and supports 7z/ZIP/TAR/XZ/gzip. Archive
-    update/delete inside an existing archive, encryption, RAR and ISO are not
-    implemented.
+    update/delete inside an existing archive, RAR and ISO are not implemented.
+  * Password encryption and split volumes apply to 7z archives. AES-256 encrypts the
+    file data; the 7z header stays plain so member names remain visible. Split archives
+    use .7z.001, .7z.002, ... and are opened from the first volume. The CLI reads
+    encrypted archives with -pPASSWORD or the BLOODZIP_PASSWORD environment variable.
   * If Vulkan initialization fails, run the CLI or install/enable a Vulkan driver.
     Mesa's software Vulkan driver (lavapipe) is sufficient for headless rendering.
 

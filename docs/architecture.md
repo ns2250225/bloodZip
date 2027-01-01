@@ -7,8 +7,11 @@ Objective-C pasteboard/menu helper.
 
 ```text
 bloodzip/app/main.blood      CLI, argument parsing, recursive input walk, safe extraction,
-                             ZIP/TAR/XZ/gzip adapters, unified list/test/extract
-bloodzip/app/sevenz.blood    7z container writer and reader, CRC checks, filename codec
+                             ZIP/TAR/XZ/gzip adapters, unified list/test/extract, password and
+                             split-volume handling
+bloodzip/app/sevenz.blood    7z container writer and reader, CRC checks, filename codec,
+                             AES coder chain for encrypted data/headers
+bloodzip/app/aes7z.blood     pure-Blood AES-256-CBC and the 7z SHA-256 password KDF
 bloodzip/gui/main.blood      Blood GUI: menus, toolbar, address bar, file/archive views,
                              dialogs, operations and keyboard shortcuts
 bloodzip/gui/selftest.blood  GUI operation-level regression harness
@@ -39,6 +42,7 @@ translation of that tree.
 | Pack/Unpack/SubStreams/FilesInfo | `Archive/7z/7zIn.cpp`, `7zOut.cpp` | `sevenz.read_streams`, `sevenz.read_files`, `sevenz.create` |
 | 7z folder decoding | `Archive/7z/7zDecode.cpp` | `sevenz.decode_blob`, `sevenz.decode_streams` |
 | LZMA/LZMA2 codecs | `C/LzmaDec.c`, `C/Lzma2Dec.c`, `C/LzmaEnc.c` | Blood `pkg/xz` raw LZMA1/LZMA2 and multithreaded segment helpers (`xz.encode_lzma2_raw`, `xz.decode_lzma2_raw_segmented`) |
+| 7z AES encryption | `Crypto/7zAes.cpp`, `Crypto/MyAes.cpp` | `aes7z.blood` (AES-256-CBC, 7z KDF and property encoding) and the AES coder chain in `sevenz.blood` |
 | Deflate codec | `C/DeflateDec.c` | `std.compress.deflate.inflate_raw` |
 | ZIP / TAR adapters | `Archive/Zip`, `Archive/Tar` | Blood `pkg/zip`, `pkg/tar` |
 | XZ / gzip streams | external XZ/gzip formats | Blood `pkg/xz` and `std.compress.gzip` |
@@ -47,7 +51,7 @@ translation of that tree.
 
 ## 7z write path
 
-`sevenz.create(sources, level)`:
+`sevenz.create(sources, level)` and `sevenz.create_encrypted(sources, level, password, salt, iv)`:
 
 1. Validates names and rejects duplicate entries.
 2. Concatenates all non-empty regular files in entry order into one solid buffer. Empty
@@ -58,10 +62,14 @@ translation of that tree.
    concatenates the segments into one LZMA2 stream. Each segment starts with a dictionary
    reset; intermediate LZMA2 end markers are stripped and a single final end marker is kept.
    Level 0, or an all-empty input, uses Copy (method `00`).
-4. Builds a plain `kHeader` with one folder, one packed stream, per-file substream sizes,
+4. With a password, encodes the packed stream through the chain AES-256 → LZMA2 (or AES-256 → Copy
+   at level 0). The AES coder uses the 7zAES id `06 F1 07 01`, 16-byte salt, 16-byte IV and
+   cycles power 19; its properties encode those values. The AES coder is the packed input and the
+   compression coder is bonded to feed into it.
+5. Builds a plain `kHeader` with one folder, one packed stream, per-file substream sizes,
    all-defined CRC32s, UTF-16LE NUL-terminated names, optional FILETIME mtimes, and
    WinAttributes.
-5. Writes the 32-byte signature, packed data, plain header, start-header CRC32 and
+6. Writes the 32-byte signature, packed data, plain header, start-header CRC32 and
    next-header CRC32.
 
 Writing a plain header is legal 7z and keeps the writer simple. It avoids any dependency
@@ -70,9 +78,15 @@ it displays `Solid = +` and the expected per-file CRC values. Parallel segments 
 cross-segment match opportunities for throughput, so a default multithreaded archive can be
 slightly larger than the same input compressed with one thread (or by 7-Zip).
 
+The CLI's `-vSIZE` option splits the completed archive byte stream into `name.7z.001`,
+`name.7z.002`, ... and does not write the un-split base file. Each part is written with
+`write_atomic`; overwriting with `-y` removes older numbered parts for that base name. The `.001`
+reader concatenates consecutive parts in memory before the 7z parser runs. Only 7z output can be
+encrypted or split.
+
 ## 7z read path
 
-`sevenz.from_bytes(data)`:
+`sevenz.from_bytes(data)` and `sevenz.from_bytes_with_password(data, password)`:
 
 1. Bounds-checks the archive, validates magic/version, start-header CRC32, next-header
    bounds and next-header CRC32.
@@ -84,7 +98,9 @@ slightly larger than the same input compressed with one thread (or by 7-Zip).
    properties. Unsupported or out-of-bounds metadata fails closed.
 4. Supports linear folders of one-input/one-output coders: Copy, LZMA1, LZMA2, Deflate,
    x86/ARM/ARMThumb/ARM64/PPC/IA64/SPARC/RISC-V BCJ, and Delta filters applied in reverse
-   after the decompressor. Every stage's output is bounded and must match its declared
+   after the decompressor, as well as the 7zAES (`06 F1 07 01`) AES-256-CBC coder. The password is
+   converted to UTF-16LE, and the 7z KDF hashes `salt || password || u64le(counter)` with SHA-256.
+   Every stage's output is bounded and must match its declared
    coder output size. The final folder output must match substream sizes and is checked
    against all defined folder, packed-stream and substream CRCs before members become
    available.
@@ -92,13 +108,22 @@ slightly larger than the same input compressed with one thread (or by 7-Zip).
    one independent segment exists, the segments are decoded in parallel with
    `std.tasks.par_map` and concatenated in stream order; single-segment streams use the
    ordinary sequential decoder. Both paths verify decoded lengths.
-6. Maps non-empty stream-bearing files to flattened substreams in file order. Empty-file
+6. Encrypted headers (`kEncodedHeader`, including official `-mhe=on` archives) are decoded through
+   the same folder/AES chain with the supplied password; our writer never creates them.
+7. Maps non-empty stream-bearing files to flattened substreams in file order. Empty-file
    and directory bitsets are indexed separately exactly as the format specifies.
+
+Missing passwords fail with `PasswordRequired`. A wrong password that survives AES-CBC padding
+checks but corrupts the following compressed/Copy stream is reported as `WrongPassword` with a
+"wrong password or corrupted encrypted data" message at the CLI.
 
 ## CLI path
 
 - `a` recursively walks inputs with `std.sys.Fs.lstat`/`list`, capturing file bytes,
   modification times and explicit directories. Symlinks and special files are refused.
+- `-pPASSWORD`, `--password=PASSWORD` and the `BLOODZIP_PASSWORD` environment variable feed the
+  password to create/list/test/extract. `-vSIZE` (suffixes k/m/g, minimum 64 KiB) requests split
+  7z output. Non-7z formats reject both options.
 - `l`, `t`, and `x`/`e` normalize every backend into decoded entries plus CRC metadata.
   `t` therefore performs full decompression and integrity verification; `l` does too,
   which is slower than a metadata-only listing but gives one strict validation path.
@@ -116,6 +141,10 @@ slightly larger than the same input compressed with one thread (or by 7-Zip).
 - Add/Extract/Test run the sibling BloodZip CLI with argv arrays (no shell). The GUI never calls
   7-Zip. Its own selftest drives the same state-machine operations and checks created/extracted
   bytes and folder lifecycle.
+- The Add dialog can set a 7z password and split size. When the CLI reports that an archive needs a
+  password, the GUI opens a password dialog and retries. Child processes receive the password via
+  `BLOODZIP_PASSWORD` in their environment, not in argv. `--add-to-archive PATH...` starts the GUI
+  with the selection already loaded in the Add dialog for the file-manager integration.
 - The main window is a Blood `ui` scene with a menu bar, toolbar, address field and a scrolling
   file list. Dropdown menus and modal dialogs are overlay stacks; native FFI belongs to Blood's
   UI package, not to this application.
@@ -129,15 +158,19 @@ slightly larger than the same input compressed with one thread (or by 7-Zip).
   input at 1 GiB, entries at 100,000, 7z decoded output at roughly 4 GiB, and compressed
   dictionaries at 1.5 GiB. ZIP uses a 1 GiB budget and TAR is bounded by the tar package's
   index and per-entry limits. These are not streaming implementations.
-- The 7z reader deliberately rejects encrypted folders, symlink/reparse attributes,
+- The 7z reader rejects symlink/reparse attributes, unsupported encryption properties,
   multi-input/complex folders such as BCJ2, external FilesInfo streams, anti-items, and
   unknown codecs rather than mis-decoding them. Copy, LZMA1, LZMA2, Deflate, Delta and
-  the eight simple BCJ filters are the supported 7z coders.
+  the eight simple BCJ filters plus the 7zAES AES-256-CBC decoder are the supported 7z coders.
 - Metadata beyond names and directories is not restored on extraction: permission bits,
   ownership, timestamps, and executable bits are not applied. Times are retained in the
   7z writer/reader model and shown through the API, but extraction uses default file modes.
 - No original 7-Zip Win32 GUI clone with full feature parity, archive update
-  inside an existing archive, encryption, recovery records, multi-volume sets,
+  inside an existing archive, encrypted-header creation, recovery records,
   RAR/CAB/ISO/NSIS/UDF/WIM, or the four-input BCJ2 filter are implemented. The
   BloodZip GUI is documented in [gui.md](gui.md); shell integration is documented in
   [integrations.md](integrations.md).
+- Encryption and split volumes are deliberately limited to 7z. AES-256-CBC encrypts the packed
+  data stream only; the header stays plain, so names remain visible. There is no integrity MAC:
+  failure is detected by decoding and CRC checks. The AES/KDF code is project-local pure Blood
+  code validated with FIPS-197 vectors and official 7-Zip interoperability, not audited crypto.

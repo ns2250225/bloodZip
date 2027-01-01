@@ -88,10 +88,10 @@ export BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang
 
 It finishes by invoking `scripts/package-macos-app.sh`, which lipo-merges both architectures,
 writes `Info.plist`, copies the license/readme, and ad-hoc signs the bundle. Both CLI slices passed
-the 38-check suite; both GUI slices produced headless Metal renders (x86-64 through Rosetta 2).
+the 56-check suite; both GUI slices produced headless Metal renders (x86-64 through Rosetta 2).
 
 `scripts/build-macos-services.sh` compiles `integrations/macos/BloodZipServices.m` as a universal
-Objective-C helper, embeds universal BloodZip CLI and GUI binaries, writes `Info.plist` with five
+Objective-C helper, embeds universal BloodZip CLI and GUI binaries, writes `Info.plist` with six
 `NSServices` declarations, and ad-hoc signs `dist/BloodZipServices.app`.
 
 ## Tests
@@ -102,11 +102,14 @@ Objective-C helper, embeds universal BloodZip CLI and GUI binaries, writes `Info
 ./scripts/verify-artifacts.sh
 ```
 
-- `test.sh` runs 38 CLI/end-to-end checks (7z/ZIP/TAR/XZ/gzip, official 7-Zip interop, corruption,
-  traversal and symlink safety). Set `BLOODZIP_7ZZ=/path/to/7zz` to choose the official oracle.
+- `test.sh` runs 56 CLI/end-to-end checks (7z/ZIP/TAR/XZ/gzip, official 7-Zip interop, AES-256
+  encryption, encrypted headers, split volumes, corruption, traversal and symlink safety; checks
+  using the official oracle are skipped when it is unavailable). Set `BLOODZIP_7ZZ=/path/to/7zz` to
+  choose the official oracle.
 - `test-gui.sh` runs the GUI state-machine operation test (`BLOODZIP_GUI_SELFTEST=1`) and four
-  offscreen Metal renders. The operation test creates 7z/ZIP/TAR/XZ/gzip archives, extracts,
-  verifies CRCs/bytes, and exercises new folder/rename/delete.
+  offscreen Metal renders. The operation test creates 7z/ZIP/TAR/XZ/gzip archives, creates an
+  encrypted split 7z and exercises correct/wrong-password GUI flows, extracts, verifies
+  CRCs/bytes, and exercises new folder/rename/delete.
 - `verify-artifacts.sh` prints container formats and Linux/Windows imports; this is structural
   inspection, not a runtime test.
 
@@ -119,7 +122,7 @@ BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang blood test
 ```
 
 To exercise macOS Services after installing them, a native `NSPerformService` caller was compiled
-and run against the registered names. All five actions were verified on this Mac; see
+and run against the registered names. All six actions were verified on this Mac; see
 [integrations.md](integrations.md).
 
 ## Cross-linking Linux and Windows from macOS

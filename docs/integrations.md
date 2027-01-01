@@ -5,7 +5,7 @@ glue around the BloodZip GUI/CLI, not a Windows-only shell extension ported ever
 
 | Platform | Integration | Status on this build host |
 |---|---|---|
-| macOS 15+ | `BloodZip.app` + `BloodZipServices.app` with five `NSServices` entries | Built, installed to `~/Applications`, registered with LaunchServices, and all actions exercised through Apple's `NSPerformService` API. |
+| macOS 15+ | `BloodZip.app` + `BloodZipServices.app` with six `NSServices` entries | Built, installed to `~/Applications`, registered with LaunchServices, and all actions exercised through Apple's `NSPerformService` API. |
 | Windows 10/11 x64 | Per-user PowerShell installer writing Explorer registry verbs | Scripts and cross-built GUI/CLI are packaged; this macOS host has no PowerShell/Windows Explorer, so registration was not executed here. |
 | Linux x64 | Nautilus scripts, Dolphin service menus and Nemo actions + helper | Shell helpers exercised locally using the BloodZip CLI; desktop menu installation was not run in a Linux desktop session. |
 
@@ -23,8 +23,13 @@ This copies `BloodZip.app` and `BloodZipServices.app` into `~/Applications`, reg
 LaunchServices and launches the accessory Services app once so macOS publishes its menu entries.
 No administrator password is required.
 
+The provider calls `NSUpdateDynamicServices()` on launch so a newly installed version can publish
+updated service entries without logging out. macOS still caches the Services menu; if a new entry
+does not appear immediately, start `BloodZipServices.app` once more or enable it under System
+Settings → Keyboard → Keyboard Shortcuts → Services.
+
 In Finder, right-click a file/folder and open **Services** (also shown in the Quick Actions area
-depending on macOS version). The five services are:
+depending on macOS version). The six services are:
 
 - **Extract Here with BloodZip** — archives into the archive's current folder.
 - **Extract to Folder with BloodZip** — archives into a sibling folder named after the archive.
@@ -32,6 +37,14 @@ depending on macOS version). The five services are:
   items into `Archive.7z` in the first item's folder.
 - **Compress to ZIP with BloodZip** — the ZIP equivalent.
 - **Open with BloodZip** — launches the BloodZip GUI with the selected archive.
+- **添加到压缩包… (BloodZip)** — launches the BloodZip GUI with the selected files/folders already
+  selected in the Add dialog. From there the user can choose the archive name and format, a 7z
+  AES-256 password, a split volume size in MiB, and the compression level. This is the entry point
+  for creating password-protected and/or multi-volume 7z archives from the right-click menu.
+
+The Add dialog selects items from one folder. If a single Services call carries items from several
+folders, only those in the first item's folder are preselected; the status bar reports how many
+other-folder items were ignored. Select items in one folder at a time for this action.
 
 The menu entries are deliberately exposed under the system **Services/Quick Actions** area. A
 top-level Finder context-menu item directly beside "Get Info" requires a Finder Sync/Share
@@ -41,11 +54,14 @@ handling; extraction/compression/test/open still use BloodZip's Blood binaries.
 
 What was verified:
 
-- LaunchServices lists the app with the `services` flag and all five service IDs
+- LaunchServices lists the app with the `services` flag and all six service IDs
   (`Extract Here with BloodZip`, etc.).
 - A small native `NSPerformService` caller sent real file URLs through a pasteboard to the
-  registered provider. Extract Here, Extract to Folder, Compress to 7z, Compress to ZIP and Open
-  with BloodZip all produced the expected files/window on this Mac.
+  registered provider. Extract Here, Extract to Folder, Compress to 7z, Compress to ZIP, Open
+  with BloodZip and 添加到压缩包… (BloodZip) all produced the expected files/window on this Mac.
+  The new action opened the GUI Add dialog with the selected paths and the `--add-to-archive`
+  argument; the GUI was also driven headlessly to confirm that the requested rows are selected and
+  that password/split fields render.
 - The helper avoids `-y`: it refuses to silently overwrite an existing output archive, and
   extraction conflicts are reported instead of overwritten. The CLI may have written earlier
   members before a later conflict; resolve conflicts in Finder or use the GUI.
@@ -75,6 +91,8 @@ The installer copies the files to `%LOCALAPPDATA%\Programs\BloodZip` and writes 
 
 - Extract Here / Extract to Folder for `.7z`, `.zip`, `.tar`, `.xz`, `.gz`
 - Compress to 7z / Compress to ZIP for a file, a folder, or a folder background
+- Add to Archive with BloodZip... for a file, folder or folder background; opens the GUI Add
+  dialog with 7z encryption and split volume controls
 - Open with BloodZip
 
 `-Associate` additionally registers the `BloodZip.Archive` ProgID and `OpenWithProgids` entries,
@@ -85,6 +103,9 @@ Limitations:
 
 - Static registry verbs are single-selection. Windows' top-level multi-file context menu needs a
   signed COM `IExplorerCommand` shell extension (normally C++/Rust), which is not included.
+- The Add to Archive action opens the cross-built GUI, which has not been exercised on a Windows
+  host in this project; the registry scripts were not executed on Windows either. Encryption and
+  split volume options are 7z-only and are documented in the GUI package README.
 - On Windows 11 these classic verbs appear under **Show more options**.
 - The cross-built GUI uses Blood's console PE subsystem, so a console window may appear beside the
   GUI; it uses a MinGW-w64/UCRT runtime and has not been run on Windows in this session.
@@ -110,11 +131,12 @@ chmod +x install-context.sh
 This installs the CLI and shared helper under `~/.local/share/bloodzip` and provides:
 
 - **GNOME Files/Nautilus** — right-click → **Scripts** → `BloodZip - Extract Here`,
-  `Extract to Folder`, `Compress to 7z`, `Compress to ZIP`.
+  `Extract to Folder`, `Compress to 7z`, `Compress to ZIP`, and `BloodZip - 添加到压缩包…`
+  (when the GUI is installed).
 - **KDE Dolphin** — right-click → **BloodZip** submenu with Extract Here/Extract to Folder and
-  Compress to 7z/ZIP actions.
+  Compress to 7z/ZIP actions, plus **添加到压缩包…** (when the GUI is installed).
 - **Nemo** — right-click actions **Extract Here with BloodZip** and **Compress to 7z with
-  BloodZip**.
+  BloodZip**, plus **添加到压缩包… (BloodZip)** when the GUI is installed.
 - **MIME desktop entry** — installed only if a real Linux GUI binary is present. The GitHub
   Actions Linux artifact contains the native GUI, CLI and bundled `lib/libwgpu_native.so`;
   `install-context.sh` copies the GUI and library into `~/.local/share/bloodzip/` and creates
@@ -126,6 +148,11 @@ Folder and Compress to 7z/ZIP; installed archives passed BloodZip's CRC test. Th
 files themselves were syntax-checked only, not loaded in a Linux desktop session. The GitHub
 Actions `linux` job validates the package layout and runs `install-context.sh` under a temporary
 `HOME`.
+
+The new "添加到压缩包…" entries launch the installed BloodZip GUI directly with
+`--add-to-archive`, so they only appear when the GUI and its `lib/libwgpu_native.so` have been
+installed. They open the Add dialog for archive name, format, 7z AES-256 password and split
+volume size; they do not add any new shell-specific archive logic beyond the shared GUI dialog.
 
 Linux desktop context menus are file-manager specific; there is no single API shared by Nautilus,
 Dolphin, Nemo, Thunar, etc. This package supplies native extensions for the three major file

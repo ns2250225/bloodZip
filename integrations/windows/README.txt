@@ -30,10 +30,15 @@ The installer writes only under HKCU and copies the program to:
 Registered menu actions:
   * Extract Here / Extract to Folder for .7z, .zip, .tar, .xz, .gz files
   * Compress to 7z / Compress to ZIP for a file, a folder, or the current folder background
+  * Add to Archive with BloodZip... opens the Add dialog for a file, folder, or the current
+    folder, where a 7z password (AES-256), split volume size and format can be chosen
   * Open with BloodZip
 
 Limitations:
   * These are classic registry verbs. Windows 11 shows them under "Show more options".
+  * Encryption, password-protected archive opening and multi-volume archives are 7z features.
+    The 7z header remains unencrypted (file names are visible). Volumes use the .7z.001,
+    .7z.002, ... naming scheme and are read automatically when the first volume is opened.
   * The verbs are single-selection verbs. A multi-file top-level Explorer command needs a signed
     COM IExplorerCommand shell extension, which this package does not install.
   * Context-menu registration itself was not executed on this macOS build host; the scripts and

@@ -18,6 +18,8 @@ group spans the first 28 pt and the 文件 button starts at 28 pt from the windo
 |---|---|
 | ![Archive view](screenshots/archive-view.png) | ![Extract dialog](screenshots/extract-dialog.png) |
 | ![File menu](screenshots/file-menu.png) | ![Add to archive dialog](screenshots/add-dialog.png) |
+| ![Password dialog](screenshots/password-dialog.png) | ![Options dialog](screenshots/options-dialog.png) |
+| ![About dialog](screenshots/about-dialog.png) | |
 
 All screenshots are real offscreen Metal renders of `BloodZip.app`, generated with Blood UI's
 `--headless-render <png> --frames 2` support, not mockups.
@@ -28,11 +30,18 @@ All screenshots are real offscreen Metal renders of `BloodZip.app`, generated wi
   folder/file/archive/link icons and a blue selection row.
 - **Open archives**: click a row once to select it, click the selected row again (the double-click
   gesture), press Enter/Cmd+O, or type a path into the address bar. `.7z`, `.zip`, `.tar`, `.xz`,
-  `.gz`, `.tgz` and `.txz` use the same archive engine as the CLI. Archive folders are virtual
-  folders and can be entered/left with Up.
+  `.gz`, `.tgz`, `.txz` and `.7z.001` use the same archive engine as the CLI. Archive folders are
+  virtual folders and can be entered/left with Up. Multi-volume 7z archives are always opened from
+  their `.001` part.
 - **添加到压缩包** dialog: 7z, ZIP, TAR, XZ and GZ output, level 0–9, full output path, and a note
-  showing how many items are included. Selected rows are added; with no selection the whole current
-  folder is added. Archive creation goes through the BloodZip CLI.
+  showing how many items are included. For 7z, the dialog also accepts an optional AES-256 password
+  and a split volume size in MiB (0 = no split; minimum 64 KiB when given to the CLI). Selected rows
+  are added; with no selection the whole current folder is added. Archive creation goes through the
+  BloodZip CLI.
+- **加密归档**: opening a password-protected 7z shows a password dialog. The password is used for
+  the list, test and extract actions of that archive during the current GUI session and is never
+  written to disk. A wrong password opens the password dialog again. The password fields (Add
+  dialog and password dialog) are plain text, not masked.
 - **解压** dialog: destination path, overwrite-without-asking, extract-without-paths and
   open-destination-after-extraction options. The default destination is a sibling folder named
   after the archive, like 7-Zip's "Extract to <name>".
@@ -42,10 +51,6 @@ All screenshots are real offscreen Metal renders of `BloodZip.app`, generated wi
   **关于 BloodZip**.
 - **全选 / 取消选择 / 反向选择** via the 编辑 menu, toolbar-free shortcuts or
   menu actions.
-
-| Options dialog | About dialog |
-|---|---|
-| ![Options dialog](screenshots/options-dialog.png) | ![About dialog](screenshots/about-dialog.png) |
 
 ## Menus and shortcuts
 
@@ -73,6 +78,9 @@ no modal dialog or menu is open.
 ## Architecture and behavior
 
 - `bloodzip/gui/main.blood` owns state, drawing, dialogs, keyboard shortcuts and the event handler.
+- The password is handed to the CLI child process through the `BLOODZIP_PASSWORD` environment
+  variable, so it does not appear in argv. The GUI builds the child environment from its own
+  environment plus that one variable.
 - The GUI depends on local vendored Blood UI packages `ui`, `ui.app`, `ui.tokens` and their
   `abi/color/gpu/motion` dependencies. No fetched package is needed at build time.
 - Archive/file operations invoke **the BloodZip CLI binary** (sibling `bloodzip` on macOS/Linux or
@@ -92,7 +100,10 @@ no modal dialog or menu is open.
 ## Not implemented in the GUI
 
 - No drag-and-drop, copy/move, favorites, add-to-existing-archive update, archive comments,
-  encryption/password dialogs, benchmark tool, or multi-window/tabbed interface.
+  encrypted 7z header creation (`-mhe=on`), benchmark tool, or multi-window/tabbed interface.
+- Encryption and split volumes are 7z-only in the dialog; selecting another format with a password
+  or non-zero split size shows an error instead of silently dropping the options. ZIP/RAR-style
+  encryption is not implemented.
 - No user-controlled column resizing/hiding or sortable headers.
 - Selection is single-click; multi-selection is available through Select All/Invert Selection and
   can be used by Delete/Add, but Ctrl/Cmd-click range/toggle selection is not wired.
@@ -120,8 +131,9 @@ Build the macOS app and its screenshots/test prerequisites with:
 The GUI test does two things:
 
 1. Runs the GUI's operation-level state machine without a window
-   (`BLOODZIP_GUI_SELFTEST=1`): creates 7z/ZIP/TAR/XZ/gzip archives, extracts, tests CRCs, compares
-   bytes after extraction, creates/renames/deletes a folder.
+   (`BLOODZIP_GUI_SELFTEST=1`): creates 7z/ZIP/TAR/XZ/gzip archives, creates an encrypted 7z with a
+   split volume, exercises the password prompt (correct and wrong password), extracts, tests CRCs,
+   compares bytes after extraction, creates/renames/deletes a folder.
 2. Launches the packaged arm64 GUI with `--headless-render` for the main view, archive view,
    extract dialog and File menu and verifies that non-trivial PNGs are written.
 

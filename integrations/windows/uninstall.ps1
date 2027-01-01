@@ -33,12 +33,13 @@ foreach ($extension in @('.7z', '.zip', '.tar', '.xz', '.gz')) {
     }
 }
 
-foreach ($verb in @('BloodZip.Compress7z', 'BloodZip.Compresszip', 'BloodZip.Open')) {
+foreach ($verb in @('BloodZip.Compress7z', 'BloodZip.Compresszip', 'BloodZip.AddToArchive', 'BloodZip.Open')) {
     Remove-RegTree (Join-Path $classes "*\shell\$verb")
     Remove-RegTree (Join-Path $classes "Directory\shell\$verb")
 }
 Remove-RegTree (Join-Path $classes 'Directory\Background\shell\BloodZip.Compress7z')
 Remove-RegTree (Join-Path $classes 'Directory\Background\shell\BloodZip.Compresszip')
+Remove-RegTree (Join-Path $classes 'Directory\Background\shell\BloodZip.AddToArchive')
 Remove-RegTree (Join-Path $classes 'BloodZip.Archive')
 
 if (-not $KeepFiles -and (Test-Path -LiteralPath $InstallDir)) {

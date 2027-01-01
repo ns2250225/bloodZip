@@ -34,6 +34,9 @@ pub enum Error {
     InvalidName
     DuplicateName
     CompressionFailed
+    EncryptionFailed
+    PasswordRequired
+    WrongPassword
 }
 
 /// One file or directory offered to [[create]].
@@ -263,8 +266,31 @@ priv fn set_bit(mut bits: Vec<u8>, i: u64) {
     bits[at] = (bits[at].to_u32() | (1u32 << shift)).to_u8()
 }
 
+/// Convert a password into 7-Zip's UTF-16LE password byte representation (without a NUL).
+pub fn password_utf16(password: str) -> Vec<u8> fails { Error } {
+    let encoded = encode_name(password)?
+    let n = encoded.len()
+    if n < 2u64 { return Vec.new<u8>() }
+    encoded[0u64..n - 2u64].to_vec()
+}
+
 /// Build a deterministic 7z archive from directory-ordered sources.
 pub fn create(sources: Vec<Source>, level: u64) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
+    create_inner(sources, level, "", Vec.new<u8>(), Vec.new<u8>())?
+}
+
+/// Build a 7z archive with AES-256 encryption of the packed LZMA2/Copy stream (plain header).
+/// `salt` and `iv` must be supplied by the caller (use fresh random bytes in production).
+pub fn create_encrypted(
+    sources: Vec<Source>, level: u64, password: str, salt: [u8], iv: [u8],
+) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
+    if password.is_empty() { fail Error.EncryptionFailed }
+    create_inner(sources, level, password, salt, iv)?
+}
+
+priv fn create_inner(
+    sources: Vec<Source>, level: u64, password: str, salt: [u8], iv: [u8],
+) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
     if level > 9u64 { fail Error.CompressionFailed }
     if sources.len() > MAX_ENTRIES { fail Error.LimitExceeded }
     for i in 0..sources.len() {
@@ -289,10 +315,22 @@ pub fn create(sources: Vec<Source>, level: u64) -> Vec<u8> needs { std.tasks.Tas
     }
     if solid.len() > MAX_TOTAL_OUTPUT { fail Error.LimitExceeded }
     let use_lzma2 = level > 0u64 && !solid.is_empty()
-    let packed = if use_lzma2 {
+    let compressed = if use_lzma2 {
         encode_lzma2(solid, level)?
     } else {
         solid.view_of().to_vec()
+    }
+    let encrypted = !password.is_empty()
+    let pre_packed_len = compressed.len()
+    let packed = compressed
+    let aes_props = Vec.new<u8>()
+    if encrypted {
+        if salt.len() != 16u64 || iv.len() != 16u64 { fail Error.EncryptionFailed }
+        let password_bytes = password_utf16(password)?
+        aes_props = aes7z.make_props(salt, iv) catch { _ => fail Error.EncryptionFailed }
+        packed = aes7z.encrypt_with_props(password_bytes, aes_props, packed) catch {
+            _ => fail Error.EncryptionFailed
+        }
     }
     let dict_prop = if use_lzma2 {
         let opts = xz.preset(level) catch { _ => fail Error.CompressionFailed }
@@ -314,7 +352,16 @@ pub fn create(sources: Vec<Source>, level: u64) -> Vec<u8> needs { std.tasks.Tas
         h.push_byte(0x0bu8)
         write_varint(mut h, 1u64)
         h.push_byte(0u8)
-        write_varint(mut h, 1u64)
+        write_varint(mut h, if encrypted { 2u64 } else { 1u64 })
+        if encrypted {
+            h.push_byte(0x24u8)
+            h.push_byte(0x06u8)
+            h.push_byte(0xf1u8)
+            h.push_byte(0x07u8)
+            h.push_byte(0x01u8)
+            write_varint(mut h, aes_props.len())
+            h.push_bytes(aes_props)
+        }
         if use_lzma2 {
             h.push_byte(0x21u8)
             h.push_byte(0x21u8)
@@ -324,8 +371,17 @@ pub fn create(sources: Vec<Source>, level: u64) -> Vec<u8> needs { std.tasks.Tas
             h.push_byte(0x01u8)
             h.push_byte(0x00u8)
         }
+        if encrypted {
+            write_varint(mut h, 1u64)
+            write_varint(mut h, 0u64)
+        }
         h.push_byte(0x0cu8)
-        write_varint(mut h, solid.len())
+        if encrypted {
+            write_varint(mut h, pre_packed_len)
+            write_varint(mut h, solid.len())
+        } else {
+            write_varint(mut h, solid.len())
+        }
         h.push_byte(0u8)
         h.push_byte(0x08u8)
         if stream_count > 1u64 {
@@ -959,11 +1015,17 @@ priv fn bcj_kind(id: [u8]) -> Option<xz.Bcj> {
     .None
 }
 
-priv fn decode_coder(id: [u8], props: [u8], unpack_size: u64, packed: [u8]) -> (Vec<u8>, u64) needs { std.tasks.Tasks } fails { Error } {
+priv fn decode_coder(id: [u8], props: [u8], unpack_size: u64, packed: [u8], password: [u8]) -> (Vec<u8>, u64) needs { std.tasks.Tasks } fails { Error } {
     if unpack_size > MAX_TOTAL_OUTPUT { fail Error.LimitExceeded }
     if id.len() == 1u64 && id[0] == 0x00u8 {
         if packed.len() != unpack_size { fail Error.BadHeader }
         return (packed.to_vec(), unpack_size)
+    }
+    if id.len() == 4u64 && id[0] == 0x06u8 && id[1] == 0xf1u8 && id[2] == 0x07u8 && id[3] == 0x01u8 {
+        if password.is_empty() { fail Error.PasswordRequired }
+        let plain = aes7z.decrypt_with_props(password, props, packed) catch { _ => fail Error.WrongPassword }
+        if unpack_size > plain.len() { fail Error.WrongPassword }
+        return (plain[0u64..unpack_size].to_vec(), unpack_size)
     }
     if id.len() == 1u64 && id[0] == 0x21u8 {
         if props.len() != 1u64 || props[0] > 40u8 { fail Error.BadHeader }
@@ -1031,7 +1093,7 @@ priv fn decode_coder(id: [u8], props: [u8], unpack_size: u64, packed: [u8]) -> (
     fail Error.UnsupportedCoder
 }
 
-priv fn decode_blob(coders: Vec<Coder>, bonds: Vec<Bond>, sizes: Vec<u64>, packed_input: u64, unpack_size: u64, packed: [u8]) -> (Vec<u8>, u64) needs { std.tasks.Tasks } fails { Error } {
+priv fn decode_blob(coders: Vec<Coder>, bonds: Vec<Bond>, sizes: Vec<u64>, packed_input: u64, unpack_size: u64, packed: [u8], password: [u8]) -> (Vec<u8>, u64) needs { std.tasks.Tasks } fails { Error } {
     if coders.len() == 0u64 || coders.len() != sizes.len() || unpack_size > MAX_TOTAL_OUTPUT {
         fail Error.BadHeader
     }
@@ -1043,7 +1105,7 @@ priv fn decode_blob(coders: Vec<Coder>, bonds: Vec<Bond>, sizes: Vec<u64>, packe
         if coder_index >= coders.len() || used >= coders.len() { fail Error.BadHeader }
         let expected = sizes[coder_index]
         if expected > MAX_TOTAL_OUTPUT { fail Error.LimitExceeded }
-        let (out, _) = decode_coder(coders[coder_index].id, coders[coder_index].props, expected, data)?
+        let (out, _) = decode_coder(coders[coder_index].id, coders[coder_index].props, expected, data, password)?
         used += 1u64
         let next = Option<u64>.None
         for i in 0..bonds.len() {
@@ -1061,7 +1123,7 @@ priv fn decode_blob(coders: Vec<Coder>, bonds: Vec<Bond>, sizes: Vec<u64>, packe
     (final, unpack_size)
 }
 
-priv fn decode_streams(data: [u8], streams: Streams) -> Vec<Vec<u8>> needs { std.tasks.Tasks } fails { Error } {
+priv fn decode_streams(data: [u8], streams: Streams, password: [u8]) -> Vec<Vec<u8>> needs { std.tasks.Tasks } fails { Error } {
     if streams.folders.len() != streams.pack_sizes.len() { fail Error.BadHeader }
     if data.len() < 32u64 || streams.pack_pos > data.len() - 32u64 { fail Error.Truncated }
     let outputs = Vec.new<Vec<u8>>()
@@ -1084,6 +1146,7 @@ priv fn decode_streams(data: [u8], streams: Streams) -> Vec<Vec<u8>> needs { std
             streams.folders[i].packed_input,
             streams.folders[i].unpack_size,
             packed,
+            password,
         )?
         total += written
         if total > MAX_TOTAL_OUTPUT { fail Error.LimitExceeded }
@@ -1110,7 +1173,7 @@ priv fn decode_streams(data: [u8], streams: Streams) -> Vec<Vec<u8>> needs { std
     outputs
 }
 
-priv fn read_plain_header(header: [u8], archive: [u8]) -> Archive needs { std.tasks.Tasks } fails { Error } {
+priv fn read_plain_header(header: [u8], archive: [u8], password: [u8]) -> Archive needs { std.tasks.Tasks } fails { Error } {
     let (first, p0) = take_byte(header, 0u64)?
     if first != 0x01u8 { fail Error.BadHeader }
     let streams = Streams {
@@ -1159,7 +1222,7 @@ priv fn read_plain_header(header: [u8], archive: [u8]) -> Archive needs { std.ta
     if !has_files {
         return Archive { items: Vec.new<Entry>() }
     }
-    let outputs = decode_streams(archive, streams)?
+    let outputs = decode_streams(archive, streams, password)?
     let items = Vec.new<Entry>()
     let si = 0u64
     for i in 0..files.len() {
@@ -1210,6 +1273,30 @@ priv fn read_plain_header(header: [u8], archive: [u8]) -> Archive needs { std.ta
 
 /// Parse, decode and CRC-check a complete 7z archive.
 pub fn from_bytes(data: [u8]) -> Archive needs { std.tasks.Tasks } fails { Error } {
+    from_bytes_with_password_bytes(data, Vec.new<u8>())?
+}
+
+/// Parse and decrypt a 7z archive. The password is converted to 7-Zip's UTF-16LE form.
+pub fn from_bytes_with_password(data: [u8], password: str) -> Archive needs { std.tasks.Tasks } fails { Error } {
+    from_bytes_with_password_bytes(data, password_utf16(password)?)?
+}
+
+priv fn from_bytes_with_password_bytes(data: [u8], password: [u8]) -> Archive needs { std.tasks.Tasks } fails { Error } {
+    from_bytes_with_password_impl(data, password) catch {
+        e => {
+            if !password.is_empty() {
+                match e {
+                    .BadHeader => fail Error.WrongPassword,
+                    .CrcMismatch => fail Error.WrongPassword,
+                    _ => {}
+                }
+            }
+            fail e
+        }
+    }
+}
+
+priv fn from_bytes_with_password_impl(data: [u8], password: [u8]) -> Archive needs { std.tasks.Tasks } fails { Error } {
     if data.len() > MAX_ARCHIVE_BYTES { fail Error.LimitExceeded }
     if data.len() < 32u64 { fail Error.Truncated }
     for i in 0..6u64 {
@@ -1235,14 +1322,14 @@ pub fn from_bytes(data: [u8]) -> Archive needs { std.tasks.Tasks } fails { Error
     if std.hash.crc32(header) != header_crc { fail Error.CrcMismatch }
     let (kind, _) = take_byte(header, 0u64)?
     if kind == 0x01u8 {
-        return read_plain_header(header, data)?
+        return read_plain_header(header, data, password)?
     }
     if kind == 0x17u8 {
         let (streams, p1) = read_streams(header, 1u64)?
         if p1 != header.len() || streams.folders.len() != 1u64 { fail Error.BadHeader }
-        let outputs = decode_streams(data, streams)?
+        let outputs = decode_streams(data, streams, password)?
         if outputs.len() != 1u64 { fail Error.BadHeader }
-        return read_plain_header(outputs[0], data)?
+        return read_plain_header(outputs[0], data, password)?
     }
     fail Error.BadHeader
 }

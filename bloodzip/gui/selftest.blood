@@ -82,6 +82,64 @@ priv fn selftest_ops(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, 
         let _ = load_local(mut s, src) catch { e => return fail_io("reload after create", e) }
     }
 
+    // Add-dialog AES-256 password and split volume flow.
+    s.selected = Vec.filled(s.rows.len(), true)
+    prepare_add(mut s)
+    s.add_format = 0u64
+    s.archive_name = std.path.join(root, "selftest-encrypted.7z")
+    s.password = "selftest-password-密码".clone()
+    s.split_mb = "1".clone()
+    run_create(mut s) catch { e => return fail_io("create encrypted split 7z", e) }
+    if s.dialog != .None { return fail_dialog(s, "create encrypted split 7z") }
+    let volume = std.path.join(root, "selftest-encrypted.7z.001")
+    if !(std.sys.Fs.exists(volume.clone()) catch { _ => false }) {
+        std.sys.Stdio.eprintln("selftest: split volume .001 was not created")
+        return 1u8
+    }
+    let verify = Vec.new<str>()
+    verify.push("t".clone())
+    verify.push(volume.clone())
+    let good = run_cli_password(s.cli.clone(), verify.clone(), "".clone(), "selftest-password-密码".clone()) catch {
+        e => return fail_io("verify encrypted split 7z", e)
+    }
+    if !good.ok {
+        std.sys.Stdio.eprintln("selftest: encrypted split 7z failed CLI verification: ${good.stderr}")
+        return 1u8
+    }
+    let bad = run_cli_password(s.cli.clone(), verify, "".clone(), "wrong-password".clone()) catch {
+        e => return fail_io("verify encrypted split 7z wrong password", e)
+    }
+    if bad.ok {
+        std.sys.Stdio.eprintln("selftest: wrong password unexpectedly opened the encrypted archive")
+        return 1u8
+    }
+    let _ = load_local(mut s, src) catch { e => return fail_io("reload after encrypted create", e) }
+    // GUI password prompt and password-protected open/list/test flow.
+    let denied = open_archive(mut s, volume.clone()) catch { e => return fail_io("open encrypted prompt", e) }
+    if denied || s.dialog != .Password {
+        return fail_dialog(s, "encrypted archive should request a password")
+    }
+    s.unlock_password = "selftest-password-密码".clone()
+    s.dialog = .None
+    s.archive_password = s.unlock_password.clone()
+    s.unlock_password = ""
+    let unlocked = open_archive(mut s, volume.clone()) catch { e => return fail_io("open encrypted archive", e) }
+    if !unlocked || s.mode != .Archive || s.rows.len() != 3u64 {
+        return fail_dialog(s, "encrypted archive listing after password")
+    }
+    run_test(mut s) catch { e => return fail_io("test encrypted archive", e) }
+    if s.dialog != .Result || !s.result_body.starts_with("校验通过") {
+        return fail_dialog(s, "test encrypted archive")
+    }
+    s.dialog = .None
+    s.archive_password = "wrong-password".clone()
+    let retry = open_archive(mut s, volume.clone()) catch { e => return fail_io("open encrypted wrong password", e) }
+    if retry || s.dialog != .Password {
+        return fail_dialog(s, "wrong archive password should prompt again")
+    }
+    s.dialog = .None
+    let _ = load_local(mut s, src) catch { e => return fail_io("reload after encrypted open", e) }
+
     // Folder lifecycle: create, rename, delete.
     let scratch = std.path.join(root, "scratch")
     let _ = load_local(mut s, scratch) catch { e => return fail_io("load scratch", e) }
@@ -106,6 +164,6 @@ priv fn selftest_ops(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, 
         std.sys.Stdio.eprintln("selftest: renamed folder still exists after delete")
         return 1u8
     }
-    std.sys.Stdio.eprintln("PASS GUI operation selftest: 7z/zip/tar/xz/gzip, extract, test, new folder, rename, delete")
+    std.sys.Stdio.eprintln("PASS GUI operation selftest: 7z/zip/tar/xz/gzip, AES-256 encryption, split volumes, extract, test, new folder, rename, delete")
     0u8
 }

@@ -43,7 +43,7 @@ done > "$IN/big.txt"
 printf '\000\001\002\003\004\005\006\007' > "$IN/raw.bin"
 
 "$BIN" --version > "$TMP/version.txt"
-grep 'BloodZip 0.2.0' "$TMP/version.txt" >/dev/null
+grep 'BloodZip 0.3.0' "$TMP/version.txt" >/dev/null
 ok "prints version"
 "$BIN" --help > "$TMP/help.txt" 2>&1
 grep 'bloodzip a ARCHIVE' "$TMP/help.txt" >/dev/null
@@ -141,6 +141,87 @@ mkdir -p "$TMP/out-xz"
 "$BIN" x "$TMP/roundtrip.xz" -o "$TMP/out-xz" >/dev/null
 cmp "$IN/big.txt" "$TMP/out-xz/roundtrip"
 ok "xz round trip with preset selection"
+
+# 7z AES-256 encryption: create, decrypt, list/test/extract and password failure paths.
+ENC="$TMP/encrypted.7z"
+PASSWORD='bloodzip-secret-密码'
+"$BIN" a "$ENC" -mx=6 -p"$PASSWORD" hello.txt empty.txt 资料 big.txt raw.bin >/dev/null
+"$BIN" l "$ENC" -p"$PASSWORD" >/dev/null
+"$BIN" t "$ENC" -p"$PASSWORD" >/dev/null
+mkdir -p "$TMP/out-encrypted"
+"$BIN" x "$ENC" -o "$TMP/out-encrypted" -p"$PASSWORD" >/dev/null
+diff -r "$IN" "$TMP/out-encrypted" >/dev/null
+BLOODZIP_PASSWORD="$PASSWORD" "$BIN" t "$ENC" >/dev/null
+"$BIN" t "$ENC" --password="$PASSWORD" >/dev/null
+ok "7z AES-256 encrypted round trip with -p, --password and BLOODZIP_PASSWORD"
+expect_fail "encrypted 7z requires a password" "$BIN" t "$ENC"
+expect_fail "encrypted 7z rejects a wrong password" "$BIN" t "$ENC" -pwrong
+
+"$BIN" a "$TMP/encrypted-copy.7z" -mx=0 -p"$PASSWORD" hello.txt big.txt >/dev/null
+"$BIN" t "$TMP/encrypted-copy.7z" -p"$PASSWORD" >/dev/null
+ok "encrypted Copy (level 0) archive round trip"
+expect_fail "encrypted Copy archive rejects a wrong password" "$BIN" t "$TMP/encrypted-copy.7z" -pwrong
+
+if [ -n "$ZZ" ]; then
+  "$ZZ" t -p"$PASSWORD" "$ENC" >/dev/null
+  ok "official 7-Zip verifies BloodZip AES-256 archive"
+  "$ZZ" a -t7z -psecret -mhe=off "$TMP/official-encrypted.7z" \
+    hello.txt empty.txt 资料 big.txt raw.bin >/dev/null
+  "$BIN" t "$TMP/official-encrypted.7z" -psecret >/dev/null
+  mkdir -p "$TMP/out-official-encrypted"
+  "$BIN" x "$TMP/official-encrypted.7z" -o "$TMP/out-official-encrypted" -psecret >/dev/null
+  diff -r "$IN" "$TMP/out-official-encrypted" >/dev/null
+  ok "reads official 7-Zip AES-256 archive and reproduces contents"
+  "$ZZ" a -t7z -psecret -mhe=on "$TMP/official-encrypted-header.7z" hello.txt 资料 >/dev/null
+  "$BIN" l "$TMP/official-encrypted-header.7z" -psecret >/dev/null
+  ok "reads official 7-Zip archive with encrypted header"
+fi
+
+# 7z split volumes: 7-Zip naming, transparent join from .001, and encrypted + split.
+SPLIT="$TMP/volumes.7z"
+"$BIN" a "$SPLIT" -mx=0 -v64k hello.txt empty.txt 资料 big.txt raw.bin >/dev/null
+if [ ! -f "$SPLIT.001" ] || [ ! -f "$SPLIT.002" ] || [ -e "$SPLIT" ]; then
+  fail "split archive did not produce .001/.002 volumes without a base archive"
+fi
+"$BIN" t "$SPLIT.001" >/dev/null
+mkdir -p "$TMP/out-volumes"
+"$BIN" x "$SPLIT.001" -o "$TMP/out-volumes" >/dev/null
+diff -r "$IN" "$TMP/out-volumes" >/dev/null
+ok "7z split volumes round trip from the first .7z.001 part"
+expect_fail "split output refuses existing volumes without -y" "$BIN" a "$SPLIT" -mx=0 -v64k hello.txt
+"$BIN" a "$SPLIT" -mx=0 -v1m -y hello.txt >/dev/null
+if [ ! -f "$SPLIT.001" ] || [ -e "$SPLIT.002" ] || [ -e "$SPLIT" ]; then
+  fail "rewriting a split archive with -y left stale volumes"
+fi
+"$BIN" t "$SPLIT.001" >/dev/null
+ok "split overwrite with -y removes stale extra volumes"
+
+ESPLIT="$TMP/encrypted-split.7z"
+"$BIN" a "$ESPLIT" -mx=0 -p"$PASSWORD" -v64k hello.txt empty.txt 资料 big.txt raw.bin >/dev/null
+"$BIN" t "$ESPLIT.001" -p"$PASSWORD" >/dev/null
+mkdir -p "$TMP/out-encrypted-split"
+"$BIN" x "$ESPLIT.001" -o "$TMP/out-encrypted-split" -p"$PASSWORD" >/dev/null
+diff -r "$IN" "$TMP/out-encrypted-split" >/dev/null
+ok "encrypted 7z split volumes round trip"
+expect_fail "encrypted split rejects a wrong password" "$BIN" t "$ESPLIT.001" -pwrong
+
+if [ -n "$ZZ" ]; then
+  "$ZZ" t -p"$PASSWORD" "$ESPLIT.001" >/dev/null
+  ok "official 7-Zip verifies BloodZip encrypted split volumes"
+  "$ZZ" a -t7z -mx=0 -v64k "$TMP/official-split.7z" \
+    hello.txt empty.txt 资料 big.txt raw.bin >/dev/null
+  "$BIN" t "$TMP/official-split.7z.001" >/dev/null
+  ok "reads official 7-Zip split volumes from .7z.001"
+fi
+
+expect_fail "password encryption is refused for non-7z archives" \
+  "$BIN" a "$TMP/refused.zip" -psecret hello.txt
+expect_fail "split volumes are refused for non-7z archives" \
+  "$BIN" a "$TMP/refused-volume.zip" -v64k hello.txt
+if [ -e "$TMP/refused.zip" ] || [ -e "$TMP/refused-volume.zip" ]; then
+  fail "unsupported encryption/volume options created an output"
+fi
+ok "non-7z encryption and volume refusals leave no output"
 
 expect_fail "overwrite without -y is refused" "$BIN" x "$TMP/roundtrip-6.7z" -o "$TMP/out-6"
 "$BIN" x "$TMP/roundtrip-6.7z" -o "$TMP/out-6" -y >/dev/null
