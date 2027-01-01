@@ -88,7 +88,7 @@ export BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang
 
 It finishes by invoking `scripts/package-macos-app.sh`, which lipo-merges both architectures,
 writes `Info.plist`, copies the license/readme, and ad-hoc signs the bundle. Both CLI slices passed
-the 62-check suite; both GUI slices produced headless Metal renders (x86-64 through Rosetta 2).
+the 67-check suite; both GUI slices produced headless Metal renders (x86-64 through Rosetta 2).
 
 `scripts/build-macos-services.sh` compiles `integrations/macos/BloodZipServices.m` as a universal
 Objective-C helper, embeds universal BloodZip CLI and GUI binaries, writes `Info.plist` with six
@@ -102,15 +102,17 @@ Objective-C helper, embeds universal BloodZip CLI and GUI binaries, writes `Info
 ./scripts/verify-artifacts.sh
 ```
 
-- `test.sh` runs 62 CLI/end-to-end checks (7z/ZIP/TAR/XZ/gzip, official 7-Zip interop, AES-256
-  encryption, encrypted headers, all-format split volumes, parallel ZIP/TAR/XZ/gzip paths, corruption, traversal and symlink safety; checks
-  using the official oracle are skipped when it is unavailable). Set `BLOODZIP_7ZZ=/path/to/7zz` to
-  choose the official oracle.
-- `test-gui.sh` runs the GUI state-machine operation test (`BLOODZIP_GUI_SELFTEST=1`) and four
+- `test.sh` runs 67 CLI/end-to-end checks (7z/ZIP/TAR/XZ/gzip, official 7-Zip interop, AES-256
+  encryption and encrypted headers, all-format split volumes, parallel ZIP/TAR/XZ/gzip paths,
+  corruption, traversal and symlink safety; checks using the official oracle are skipped when it
+  is unavailable). Set `BLOODZIP_7ZZ=/path/to/7zz` to choose the official oracle.
+- `test-gui.sh` runs the GUI state-machine operation test (`BLOODZIP_GUI_SELFTEST=1`) and six
   offscreen Metal renders. The operation test creates 7z/ZIP/TAR/XZ/gzip archives, creates `.001`
-  split volumes for all five formats, creates an encrypted split 7z, exercises the asynchronous
-  create progress/completion path and correct/wrong-password GUI flows, extracts, verifies
-  CRCs/bytes, and exercises new folder/rename/delete.
+  split volumes for all five formats, creates encrypted-header and data-only AES-256 7z archives,
+  exercises the asynchronous create/test/extract progress and completion paths, sorts columns,
+  toggles/ranges multi-selection, opens/closes the context menu, double-click-opens a folder, and
+  exercises correct/wrong-password GUI flows, CRC checks, extraction byte comparisons and
+  new folder/rename/delete.
 - `verify-artifacts.sh` prints container formats and Linux/Windows imports; this is structural
   inspection, not a runtime test.
 

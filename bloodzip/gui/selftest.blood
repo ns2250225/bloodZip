@@ -20,6 +20,14 @@ priv fn expect_created(mut s: State, where: str) -> u8 needs { std.sys.Stdio } {
     0u8
 }
 
+priv fn expect_result(mut s: State, title: str, prefix: str, where: str) -> u8 needs { std.sys.Stdio } {
+    if s.dialog != .Result || s.result_title != title || !s.result_body.starts_with(prefix) {
+        return fail_dialog(s, where)
+    }
+    s.dialog = .None
+    0u8
+}
+
 priv fn select_only(mut s: State, name: str) {
     clear_selection(mut s)
     for i in 0..s.rows.len() {
@@ -46,6 +54,48 @@ priv fn selftest_ops(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, 
     let root = args[1u64].clone()
     let src = std.path.join(root, "src")
     let _ = load_local(mut s, src) catch { e => return fail_io("load source", e) }
+
+    // Sortable column headers, Ctrl/Cmd-click toggles, Shift ranges and pointer context menus.
+    let sort_cmds = ui.Cmds.new<Msg>()
+    handle(mut s, Msg.SortBy(1u64), mut sort_cmds) catch { e => return fail_io("sort by size", e) }
+    handle(mut s, Msg.SortBy(1u64), mut sort_cmds) catch { e => return fail_io("sort by size descending", e) }
+    if !s.sort_active || s.sort_col != 1u64 || !s.sort_desc {
+        return fail_dialog(s, "size descending sort state")
+    }
+    if s.rows.len() != 3u64 || s.rows[1u64].name != "hello.txt" || s.rows[2u64].name != "empty.txt" {
+        return fail_dialog(s, "size descending row order")
+    }
+    handle(mut s, Msg.SortBy(1u64), mut sort_cmds) catch { e => return fail_io("sort by size ascending", e) }
+    s.sort_active = false
+
+    let select_cmds = ui.Cmds.new<Msg>()
+    let dir_index = 0u64
+    for i in 0..s.rows.len() {
+        if s.rows[i].name == "sub" { dir_index = i }
+    }
+    handle(mut s, Msg.RowOpen(dir_index), mut select_cmds) catch { e => return fail_io("double-click open folder", e) }
+    if s.local_dir != std.path.join(src, "sub") {
+        return fail_dialog(s, "double-click folder navigation")
+    }
+    let _ = load_local(mut s, src) catch { e => return fail_io("reload after row open", e) }
+    handle(mut s, Msg.RowToggle(0u64), mut select_cmds) catch { e => return fail_io("toggle first row", e) }
+    handle(mut s, Msg.RowToggle(1u64), mut select_cmds) catch { e => return fail_io("toggle second row", e) }
+    if selected_count(s) != 2u64 || !s.selected[0u64] || !s.selected[1u64] {
+        return fail_dialog(s, "modified-click multi-select")
+    }
+    handle(mut s, Msg.RowRange(2u64), mut select_cmds) catch { e => return fail_io("shift range select", e) }
+    if selected_count(s) != 2u64 || s.selected[0u64] || !s.selected[1u64] || !s.selected[2u64] {
+        return fail_dialog(s, "shift range selection")
+    }
+    handle(mut s, Msg.RowContext { index: 0u64, x: 120.0, y: 180.0 }, mut select_cmds) catch {
+        e => return fail_io("open context menu", e)
+    }
+    if s.dialog != .Context || selected_count(s) != 1u64 || !s.selected[0u64] {
+        return fail_dialog(s, "row context menu selection")
+    }
+    handle(mut s, Msg.CancelDialog, mut select_cmds) catch { e => return fail_io("close context menu", e) }
+    handle(mut s, Msg.Do(.SelectNone), mut select_cmds) catch { e => return fail_io("clear selection after interactions", e) }
+
     s.selected = Vec.filled(s.rows.len(), true)
     prepare_add(mut s)
     s.archive_name = std.path.join(root, "selftest.7z")
@@ -69,7 +119,8 @@ priv fn selftest_ops(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, 
     s.overwrite = true
     s.flat = false
     run_extract(mut s) catch { e => return fail_io("extract 7z", e) }
-    if s.dialog != .None { return fail_dialog(s, "extract 7z") }
+    let extracted_done = expect_result(mut s, "解压完成", "解压完成。", "extract 7z")
+    if extracted_done != 0u8 { return extracted_done }
     let ok_a = same_bytes(std.path.join(src, "hello.txt"), std.path.join(extracted, "hello.txt")) catch { e => return fail_io("compare hello", e) }
     let ok_b = same_bytes(std.path.join(src, "sub/nested.txt"), std.path.join(extracted, "sub/nested.txt")) catch { e => return fail_io("compare nested", e) }
     let empty = std.sys.Fs.read(std.path.join(extracted, "empty.txt")) catch { e => return fail_io("read empty", e) }
@@ -102,7 +153,7 @@ priv fn selftest_ops(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, 
     if s.dialog != .Progress { return fail_dialog(s, "async create should show progress") }
     let spins = 0u64
     while s.dialog == .Progress && spins < 3000u64 {
-        poll_create(mut s, mut async_cmds) catch { e => return fail_io("poll async create", e) }
+        poll_job(mut s, mut async_cmds) catch { e => return fail_io("poll async create", e) }
         spins += 1u64
         if s.dialog == .Progress { std.sys.Clock.sleep(std.time.millis(10)) }
     }
@@ -112,6 +163,48 @@ priv fn selftest_ops(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, 
         std.sys.Stdio.eprintln("selftest: async-created archive is missing")
         return 1u8
     }
+
+    // Asynchronous Test and Extract use the same detached-job controller as Add.
+    let async_archive = std.path.join(root, "selftest-async.7z")
+    let opened_async = open_archive(mut s, async_archive.clone()) catch { e => return fail_io("open async archive", e) }
+    if !opened_async || s.mode != .Archive {
+        return fail_dialog(s, "async archive listing")
+    }
+    let test_cmds = ui.Cmds.new<Msg>()
+    start_test(mut s, mut test_cmds) catch { e => return fail_io("start async test", e) }
+    if s.dialog != .Progress { return fail_dialog(s, "async test should show progress") }
+    let test_spins = 0u64
+    while s.dialog == .Progress && test_spins < 3000u64 {
+        poll_job(mut s, mut test_cmds) catch { e => return fail_io("poll async test", e) }
+        test_spins += 1u64
+        if s.dialog == .Progress { std.sys.Clock.sleep(std.time.millis(10)) }
+    }
+    let tested_async = expect_result(mut s, "测试压缩包", "校验通过", "async test")
+    if tested_async != 0u8 { return tested_async }
+
+    prepare_extract(mut s)
+    let async_extracted = std.path.join(root, "selftest-async-extracted")
+    s.destination = async_extracted.clone()
+    s.open_after = false
+    s.overwrite = true
+    s.flat = false
+    let extract_cmds = ui.Cmds.new<Msg>()
+    start_extract(mut s, mut extract_cmds) catch { e => return fail_io("start async extract", e) }
+    if s.dialog != .Progress { return fail_dialog(s, "async extract should show progress") }
+    let extract_spins = 0u64
+    while s.dialog == .Progress && extract_spins < 3000u64 {
+        poll_job(mut s, mut extract_cmds) catch { e => return fail_io("poll async extract", e) }
+        extract_spins += 1u64
+        if s.dialog == .Progress { std.sys.Clock.sleep(std.time.millis(10)) }
+    }
+    let extracted_async = expect_result(mut s, "解压完成", "解压完成。", "async extract")
+    if extracted_async != 0u8 { return extracted_async }
+    let async_ok_a = same_bytes(std.path.join(src, "hello.txt"), std.path.join(async_extracted, "hello.txt")) catch { e => return fail_io("compare async hello", e) }
+    let async_ok_b = same_bytes(std.path.join(src, "sub/nested.txt"), std.path.join(async_extracted, "sub/nested.txt")) catch { e => return fail_io("compare async nested", e) }
+    if !async_ok_a || !async_ok_b {
+        return fail_dialog(s, "async extracted content")
+    }
+
     let _ = load_local(mut s, src) catch { e => return fail_io("reload after async create", e) }
 
     // Split volumes for every format through the Add dialog, then reopen and verify them.
@@ -155,6 +248,7 @@ priv fn selftest_ops(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, 
     s.archive_name = std.path.join(root, "selftest-encrypted.7z")
     s.password = "selftest-password-密码".clone()
     s.split_mb = "1".clone()
+    s.encrypt_header = false
     run_create(mut s) catch { e => return fail_io("create encrypted split 7z", e) }
     let created_enc = expect_created(mut s, "create encrypted split 7z")
     if created_enc != 0u8 { return created_enc }
@@ -207,6 +301,59 @@ priv fn selftest_ops(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, 
     s.dialog = .None
     let _ = load_local(mut s, src) catch { e => return fail_io("reload after encrypted open", e) }
 
+    // The GUI checkbox enables an encrypted 7z header so names stay hidden without the password.
+    s.selected = Vec.filled(s.rows.len(), true)
+    prepare_add(mut s)
+    s.add_format = 0u64
+    s.archive_name = std.path.join(root, "selftest-encrypted-header.7z")
+    s.password = "header-password-密码".clone()
+    s.split_mb = "0".clone()
+    s.encrypt_header = true
+    run_create(mut s) catch { e => return fail_io("create encrypted-header 7z", e) }
+    let created_head = expect_created(mut s, "create encrypted-header 7z")
+    if created_head != 0u8 { return created_head }
+    let header_archive = std.path.join(root, "selftest-encrypted-header.7z")
+    let header_list = Vec.new<str>()
+    header_list.push("l".clone())
+    header_list.push(header_archive.clone())
+    let hidden_names = run_cli_password(s.cli.clone(), header_list.clone(), "".clone(), "".clone()) catch {
+        e => return fail_io("list encrypted-header without password", e)
+    }
+    if hidden_names.ok {
+        std.sys.Stdio.eprintln("selftest: encrypted-header archive listed names without a password")
+        return 1u8
+    }
+    let header_test = Vec.new<str>()
+    header_test.push("t".clone())
+    header_test.push(header_archive.clone())
+    let good_header = run_cli_password(s.cli.clone(), header_test, "".clone(), "header-password-密码".clone()) catch {
+        e => return fail_io("verify encrypted-header 7z", e)
+    }
+    if !good_header.ok {
+        std.sys.Stdio.eprintln("selftest: encrypted-header archive failed verification: ${good_header.stderr}")
+        return 1u8
+    }
+    let _ = load_local(mut s, src) catch { e => return fail_io("reload after encrypted-header create", e) }
+    let denied_header = open_archive(mut s, header_archive.clone()) catch { e => return fail_io("open encrypted-header prompt", e) }
+    if denied_header || s.dialog != .Password {
+        return fail_dialog(s, "encrypted-header archive should request a password")
+    }
+    s.unlock_password = "header-password-密码".clone()
+    s.dialog = .None
+    s.archive_password = s.unlock_password.clone()
+    s.unlock_password = ""
+    let unlocked_header = open_archive(mut s, header_archive.clone()) catch { e => return fail_io("open encrypted-header archive", e) }
+    if !unlocked_header || s.mode != .Archive || s.rows.len() != 3u64 {
+        return fail_dialog(s, "encrypted-header listing after password")
+    }
+    run_test(mut s) catch { e => return fail_io("test encrypted-header archive", e) }
+    if s.dialog != .Result || !s.result_body.starts_with("校验通过") {
+        return fail_dialog(s, "test encrypted-header archive")
+    }
+    s.dialog = .None
+    let _ = load_local(mut s, src) catch { e => return fail_io("reload after encrypted-header open", e) }
+    s.encrypt_header = true
+
     // Folder lifecycle: create, rename, delete.
     let scratch = std.path.join(root, "scratch")
     let _ = load_local(mut s, scratch) catch { e => return fail_io("load scratch", e) }
@@ -231,6 +378,6 @@ priv fn selftest_ops(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, 
         std.sys.Stdio.eprintln("selftest: renamed folder still exists after delete")
         return 1u8
     }
-    std.sys.Stdio.eprintln("PASS GUI operation selftest: 7z/zip/tar/xz/gzip, async create progress/completion, parallel formats, all-format split volumes, AES-256 encryption, extract, test, new folder, rename, delete")
+    std.sys.Stdio.eprintln("PASS GUI operation selftest: 7z/zip/tar/xz/gzip, async create/test/extract progress and completion, encrypted 7z headers, column sorting, Cmd/Ctrl multi-select, Shift ranges, context menus, parallel formats, all-format split volumes, AES-256 encryption, new folder, rename, delete")
     0u8
 }

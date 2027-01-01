@@ -64,6 +64,16 @@ pub fn Rect.right(r: Rect) -> f32 {
     r.x + r.w
 }
 
+/// Leading edge `r.x` (local BloodZip addition for pointer-anchored context menus).
+pub fn Rect.left(r: Rect) -> f32 {
+    r.x
+}
+
+/// Top edge `r.y` (local BloodZip addition for pointer-anchored context menus).
+pub fn Rect.top(r: Rect) -> f32 {
+    r.y
+}
+
 /// Bottom edge `r.y + r.h`.
 pub fn Rect.bottom(r: Rect) -> f32 {
     r.y + r.h

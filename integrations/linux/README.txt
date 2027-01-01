@@ -45,7 +45,8 @@ File-manager entry points:
   * Add to Archive (when the GUI is installed): "BloodZip - 添加到压缩包…" in Nautilus,
     BloodZip > "添加到压缩包…" in Dolphin, or "添加到压缩包… (BloodZip)" in Nemo.
     It opens the GUI Add dialog with the selected items, where the archive format,
-    optional 7z AES-256 password and split volume size (MiB, any format) can be chosen.
+    optional 7z AES-256 password, encrypted filenames (7z encrypted header) and split
+    volume size (MiB, any format) can be chosen.
 
 The menu scripts call the bundled CLI and never shell out to 7-Zip.
 
@@ -60,12 +61,14 @@ Notes and limitations
     the existing files; files already extracted before the conflict remain. Without a
     supported dialog tool the refusal is reported as an error. Archive creation never
     passes -y.
-  * The GUI uses one synchronous worker and supports 7z/ZIP/TAR/XZ/gzip. Archive
-    update/delete inside an existing archive, RAR and ISO are not implemented.
-  * Password encryption is 7z-only. AES-256 encrypts the file data; the 7z header stays
-    plain so member names remain visible. Split archives work for every format (7z, ZIP,
-    TAR, XZ, gzip) and use .001, .002, ... suffixes. The CLI reads encrypted archives with
-    -pPASSWORD or the BLOODZIP_PASSWORD environment variable.
+  * The GUI supports 7z/ZIP/TAR/XZ/gzip and runs Add/Extract/Test as detached background
+    jobs with a progress dialog. Archive update/delete inside an existing archive, RAR,
+    ISO, drag-and-drop, copy/move and tabs are not implemented.
+  * Password encryption is 7z-only. AES-256 encrypts the file data; checking "encrypt file
+    names" (or using --encrypt-header / -mhe=on in the CLI) also encrypts the 7z header and
+    hides member names. Split archives work for every format (7z, ZIP, TAR, XZ, gzip) and
+    use .001, .002, ... suffixes. The CLI reads encrypted archives with -pPASSWORD or the
+    BLOODZIP_PASSWORD environment variable.
   * Default parallel paths: 7z LZMA2, ZIP entries, TAR packing/CRC, multi-block XZ and
     multi-member gzip compression. Gzip decompression and TAR file writes stay sequential.
     BLOOD_THREADS=N limits the task pool.

@@ -162,7 +162,7 @@ EOF
 [Nemo Action]
 Active=true
 Name=添加到压缩包… (BloodZip)
-Comment=Open the BloodZip Add dialog for format, split volume and 7z password options
+Comment=Open the BloodZip Add dialog for format, split volume, 7z password and filename-encryption options
 Exec="$INSTALL/bloodzip-gui" --add-to-archive %F
 Icon-Name=archive-insert
 Selection=any
@@ -200,7 +200,7 @@ Context menu entry points:
   Nemo: right-click > Extract Here/Compress to 7z with BloodZip
   Add to Archive: "BloodZip - 添加到压缩包…" (Nautilus), BloodZip > "添加到压缩包…"
     (Dolphin), or "添加到压缩包… (BloodZip)" (Nemo); opens the GUI Add dialog for
-    format, 7z AES-256 password and split volume size for any format. Requires the GUI to be installed.
+    format, 7z AES-256 password/encrypted filenames and split volume size for any format. Requires the GUI to be installed.
   MIME association: registered when $INSTALL/bloodzip-gui is present
 
 Desktop context menus differ between Linux file managers; this installer supplies native menus

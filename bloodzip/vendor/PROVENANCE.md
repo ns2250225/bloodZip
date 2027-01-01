@@ -48,4 +48,9 @@ the optional live-relayout callback grant is therefore not enabled in this local
 Localization edit: `blood-ui/ui/mac/shell_mac.m` labels the host-installed standard macOS
 application menu items in Simplified Chinese (hide/show, quit, edit, full screen, window and
 close). Actions, selectors and key equivalents are unchanged. This is the only UI runtime
-source edit beyond the manifest pruning above.
+source edit beyond the following local API addition and the manifest pruning above.
+
+UI API addition: `blood-ui/ui/ui.blood` adds public `Rect.left` and `Rect.top` accessors that
+return `r.x` and `r.y`. They expose the existing leading/top edges alongside upstream
+`Rect.right`/`Rect.bottom`, allowing BloodZip's context-menu code to anchor an overlay at the
+pointer inside a row's event rect. Layout, hit testing and rendering behavior are unchanged.

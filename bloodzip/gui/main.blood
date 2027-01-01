@@ -1,6 +1,6 @@
 namespace bloodzipgui
 
-priv const VERSION: str = "0.5.0"
+priv const VERSION: str = "0.6.0"
 /// Height of the reserved macOS titlebar strip (native traffic lights span the first 22 pt).
 priv const MAC_TITLEBAR_PT: f32 = 28.0
 priv const FORMAT_NAMES: [str; 5] = ["7z", "zip", "tar", "xz", "gzip"]
@@ -27,6 +27,15 @@ priv enum DialogKind {
     Result
     Password
     Progress
+    Context
+}
+
+@derive(Copy, Eq)
+priv enum JobKind {
+    None
+    Create
+    Extract
+    Test
 }
 
 @derive(Copy, Eq)
@@ -54,6 +63,11 @@ priv enum Msg {
     ToggleMenu(u8)
     CloseMenu
     RowClick(u64)
+    RowOpen(u64)
+    RowToggle(u64)
+    RowRange(u64)
+    RowContext { index: u64, x: f32, y: f32 }
+    SortBy(u64)
     SetAddress { value: str }
     GoAddress
     SetArchiveName { value: str }
@@ -68,9 +82,10 @@ priv enum Msg {
     ToggleOverwrite
     ToggleFlat
     ToggleOpenAfter
+    ToggleEncryptHeader
     ConfirmDialog
     CancelDialog
-    PollCreate
+    PollJob
 }
 
 @derive(std.Json)
@@ -115,6 +130,7 @@ priv struct State {
     destination: str = ""
     folder_name: str = ""
     add_format: u64 = 0u64
+    encrypt_header: bool = true
     level: u64 = 6u64
     overwrite: bool = true
     flat: bool = false
@@ -125,14 +141,24 @@ priv struct State {
     pending_names: Vec<str> = []
     rename_old: str = ""
     rename_parent: str = ""
+    select_anchor: Option<u64> = .None
+    sort_col: u64 = 0u64
+    sort_desc: bool = false
+    sort_active: bool = false
+    context_x: f32 = 0.0
+    context_y: f32 = 0.0
+    pending_job: JobKind = .None
     pending_target: str = ""
     pending_success: str = ""
     pending_cwd: str = ""
+    pending_archive: str = ""
+    pending_destination: str = ""
+    pending_open_after: bool = false
     pending_status_file: str = ""
     pending_out_file: str = ""
     pending_err_file: str = ""
-    create_frame: u64 = 0u64
-    create_seq: u64 = 0u64
+    pending_frame: u64 = 0u64
+    pending_seq: u64 = 0u64
 }
 
 priv struct RunResult {
@@ -499,6 +525,39 @@ priv fn first_selected(s: State) -> Option<u64> {
 
 priv fn clear_selection(mut s: State) {
     s.selected = Vec.filled(s.rows.len(), false)
+    s.select_anchor = .None
+}
+
+priv fn sort_rows_now(mut s: State) {
+    if !s.sort_active || s.rows.len() < 2u64 { return }
+    let chosen = Vec.new<str>()
+    for i in 0..s.rows.len() {
+        if s.selected[i] { chosen.push(s.rows[i].name.clone()) }
+    }
+    let column = s.sort_col
+    let descending = s.sort_desc
+    s.rows.sort_by(|a: Row, b: Row| -> std.Ordering {
+        if a.is_dir != b.is_dir {
+            return if a.is_dir { std.Ordering.Less } else { std.Ordering.Greater }
+        }
+        let order = match column {
+            1u64 => a.size.cmp(b.size)
+            2u64 => a.kind.cmp(b.kind)
+            3u64 => a.modified.cmp(b.modified)
+            _ => a.name.cmp(b.name)
+        }
+        if descending { order.reverse() } else { order }
+    })
+    s.selected = Vec.filled(s.rows.len(), false)
+    for k in 0..chosen.len() {
+        for i in 0..s.rows.len() {
+            if s.rows[i].name == chosen[k] {
+                s.selected[i] = true
+                break
+            }
+        }
+    }
+    s.select_anchor = .None
 }
 
 // ---------------------------------------------------------------------------
@@ -565,6 +624,8 @@ priv fn load_local(mut s: State, path: str) needs { std.sys.Fs } fails { std.sys
     s.archive_items = Vec.new<Row>()
     s.rows = rows
     s.selected = Vec.filled(s.rows.len(), false)
+    s.select_anchor = .None
+    sort_rows_now(mut s)
     s.address = path.clone()
     s.status = "文件夹：$path（${s.rows.len()} 个项目）"
 }
@@ -629,6 +690,8 @@ priv fn rebuild_archive(mut s: State) {
     }
     s.rows = visible
     s.selected = Vec.filled(s.rows.len(), false)
+    s.select_anchor = .None
+    sort_rows_now(mut s)
     if s.archive_prefix.is_empty() {
         s.status = "压缩包：${s.archive_path}（${s.rows.len()} 个项目）"
     } else {
@@ -917,15 +980,50 @@ priv fn delete_any(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
-priv struct CreatePlan {
+priv struct JobPlan {
+    kind: JobKind
     args: Vec<str>
     cwd: str
     secret: str
     target: str
     success_body: str
+    archive: str
+    destination: str
+    open_after: bool
 }
 
-priv fn build_create_plan(mut s: State) -> Option<CreatePlan> {
+priv fn job_busy_text(kind: JobKind) -> str {
+    match kind {
+        .Extract => "正在解压…".clone(),
+        .Test => "正在测试压缩包…".clone(),
+        _ => "正在创建压缩包…".clone(),
+    }
+}
+
+priv fn job_title_text(kind: JobKind) -> str {
+    match kind {
+        .Extract => "正在解压".clone(),
+        .Test => "正在测试压缩包".clone(),
+        _ => "正在创建压缩包".clone(),
+    }
+}
+
+priv fn job_fail_title(kind: JobKind) -> str {
+    match kind {
+        .Extract => "解压失败".clone(),
+        .Test => "测试失败".clone(),
+        _ => "添加到压缩包失败".clone(),
+    }
+}
+
+priv fn job_target_label(kind: JobKind) -> str {
+    match kind {
+        .Test => "归档：".clone(),
+        _ => "目标：".clone(),
+    }
+}
+
+priv fn build_create_plan(mut s: State) -> Option<JobPlan> {
     let selected_n = selected_count(s)
     let inputs = Vec.new<str>()
     for i in 0..s.rows.len() {
@@ -974,17 +1072,82 @@ priv fn build_create_plan(mut s: State) -> Option<CreatePlan> {
         volume_flag.push("m")
         args.push(volume_flag)
     }
+    if fmt_ix == 0u64 && !password.is_empty() && s.encrypt_header {
+        args.push("--encrypt-header")
+    }
     let cwd = s.local_dir.clone()
     let secret = if fmt_ix == 0u64 { password.clone() } else { "".clone() }
     let success_body = "压缩包已创建完成。\n\n位置：${target}\n项目：${inputs.len()} 个\n格式：${FORMAT_NAMES[fmt_ix]}，压缩级别 ${s.level}"
     if split_mb > 0u64 { success_body.push("\n分卷：每卷 ${split_mb} MiB（.001、.002…）") }
-    if !password.is_empty() { success_body.push("\n加密：AES-256（只加密数据流，文件名可见）") }
-    .Some(CreatePlan {
+    if !password.is_empty() {
+        if s.encrypt_header {
+            success_body.push("\n加密：AES-256（数据与文件名均已加密）")
+        } else {
+            success_body.push("\n加密：AES-256（只加密数据流，文件名可见）")
+        }
+    }
+    .Some(JobPlan {
+        kind: .Create,
         args,
         cwd,
         secret,
         target,
         success_body,
+        archive: "".clone(),
+        destination: "".clone(),
+        open_after: false,
+    })
+}
+
+priv fn build_extract_plan(mut s: State) -> Option<JobPlan> {
+    if s.mode != .Archive {
+        s.status = "打开压缩包后才能解压"
+        return .None
+    }
+    let base = parent_dir(s.archive_path.clone())
+    let base_dir = if base.is_empty() { ".".clone() } else { base }
+    let dest = resolve_from(base_dir, s.destination.trim())
+    if dest.is_empty() {
+        show_result(mut s, "解压", "目标路径为空。")
+        return .None
+    }
+    let args = Vec.new<str>()
+    if s.flat { args.push("e") } else { args.push("x") }
+    args.push(s.archive_path.clone())
+    args.push("-o")
+    args.push(dest.clone())
+    if s.overwrite { args.push("-y") }
+    .Some(JobPlan {
+        kind: .Extract,
+        args,
+        cwd: "".clone(),
+        secret: s.archive_password.clone(),
+        target: dest.clone(),
+        success_body: "".clone(),
+        archive: s.archive_path.clone(),
+        destination: dest,
+        open_after: s.open_after,
+    })
+}
+
+priv fn build_test_plan(mut s: State) -> Option<JobPlan> {
+    if s.mode != .Archive {
+        s.status = "打开压缩包后才能测试"
+        return .None
+    }
+    let args = Vec.new<str>()
+    args.push("t".clone())
+    args.push(s.archive_path.clone())
+    .Some(JobPlan {
+        kind: .Test,
+        args,
+        cwd: "".clone(),
+        secret: s.archive_password.clone(),
+        target: s.archive_path.clone(),
+        success_body: "".clone(),
+        archive: s.archive_path.clone(),
+        destination: "".clone(),
+        open_after: false,
     })
 }
 
@@ -1001,17 +1164,17 @@ priv fn complete_create(mut s: State, cwd: str, target: str, success_body: str, 
 }
 
 /// Start a detached CLI job and return to the UI loop immediately. The child publishes an atomic
-/// status file when it exits; `PollCreate` reads it and presents the completion/error dialog.
-priv fn start_create(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
-    let plan = match build_create_plan(mut s) {
-        .Some(value) => value,
-        .None => return,
-    }
-    s.create_seq += 1u64
-    let base = std.path.join(std.sys.temp_dir(), "bloodzip-job-${std.sys.Process.pid()}-${s.create_seq}")
+/// status file when it exits; `PollJob` reads it and presents the completion/error dialog.
+priv fn launch_job(mut s: State, mut cmds: ui.Cmds<Msg>, plan: JobPlan) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    s.pending_seq += 1u64
+    let base = std.path.join(std.sys.temp_dir(), "bloodzip-job-${std.sys.Process.pid()}-${s.pending_seq}")
+    s.pending_job = plan.kind
     s.pending_target = plan.target.clone()
     s.pending_success = plan.success_body.clone()
     s.pending_cwd = plan.cwd.clone()
+    s.pending_archive = plan.archive.clone()
+    s.pending_destination = plan.destination.clone()
+    s.pending_open_after = plan.open_after
     s.pending_status_file = base.clone()
     s.pending_status_file.push(".status")
     s.pending_out_file = base.clone()
@@ -1031,23 +1194,65 @@ priv fn start_create(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, s
         s.pending_err_file.clone(),
     )
     if !started {
-        show_result(mut s, "添加到压缩包失败", "无法启动 bloodzip 子进程。")
+        s.pending_job = .None
+        show_result(mut s, job_fail_title(plan.kind), "无法启动 bloodzip 子进程。")
         return
     }
-    s.create_frame = 0u64
+    s.pending_frame = 0u64
     s.dialog = .Progress
     s.menu = 0u8
-    s.status = "正在创建压缩包…"
-    cmds.after(std.time.millis(100), Msg.PollCreate)
+    s.status = job_busy_text(plan.kind)
+    cmds.after(std.time.millis(100), Msg.PollJob)
 }
 
-priv fn poll_create(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn start_create(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let plan = match build_create_plan(mut s) {
+        .Some(value) => value,
+        .None => return,
+    }
+    launch_job(mut s, mut cmds, plan)?
+}
+
+priv fn start_extract(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let plan = match build_extract_plan(mut s) {
+        .Some(value) => value,
+        .None => return,
+    }
+    launch_job(mut s, mut cmds, plan)?
+}
+
+priv fn start_test(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let plan = match build_test_plan(mut s) {
+        .Some(value) => value,
+        .None => return,
+    }
+    launch_job(mut s, mut cmds, plan)?
+}
+
+priv fn complete_job(mut s: State, res: RunResult) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let kind = s.pending_job
+    let cwd = s.pending_cwd.clone()
+    let target = s.pending_target.clone()
+    let success_body = s.pending_success.clone()
+    let archive = s.pending_archive.clone()
+    let destination = s.pending_destination.clone()
+    let open_after = s.pending_open_after
+    s.pending_job = .None
+    match kind {
+        .Create => complete_create(mut s, cwd, target, success_body, res)?
+        .Extract => complete_extract(mut s, archive, destination, open_after, res)?
+        .Test => complete_test(mut s, res),
+        .None => s.dialog = .None,
+    }
+}
+
+priv fn poll_job(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } fails { std.sys.IoError } {
     if s.dialog != .Progress { return }
     let status_file = s.pending_status_file.clone()
     if !std.sys.Fs.exists(status_file.clone())? {
-        s.create_frame += 1u64
-        s.status = "正在创建压缩包…"
-        cmds.after(std.time.millis(100), Msg.PollCreate)
+        s.pending_frame += 1u64
+        s.status = job_busy_text(s.pending_job)
+        cmds.after(std.time.millis(100), Msg.PollJob)
         return
     }
     let status_text = std.sys.Fs.read_text(status_file.clone()) catch { _ => "1".clone() }
@@ -1067,10 +1272,10 @@ priv fn poll_create(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } f
     std.sys.Fs.remove(s.pending_out_file.clone()) catch { _ => {} }
     std.sys.Fs.remove(s.pending_err_file.clone()) catch { _ => {} }
     let res = RunResult { ok: code == 0u8, stdout: out_text, stderr: err_text, code }
-    complete_create(mut s, s.pending_cwd.clone(), s.pending_target.clone(), s.pending_success.clone(), res)?
+    complete_job(mut s, res)?
 }
 
-/// Synchronous helper used by the GUI operation selftest; the window uses start_create/poll_create.
+/// Synchronous helper used by the GUI operation selftest; the window uses start_create/poll_job.
 priv fn run_create(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let plan = match build_create_plan(mut s) {
         .Some(value) => value,
@@ -1080,54 +1285,51 @@ priv fn run_create(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.En
     complete_create(mut s, plan.cwd, plan.target, plan.success_body, res)?
 }
 
-priv fn run_extract(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
-    let base = parent_dir(s.archive_path.clone())
-    let base_dir = if base.is_empty() { ".".clone() } else { base }
-    let dest = resolve_from(base_dir, s.destination.trim())
-    if dest.is_empty() {
-        show_result(mut s, "解压", "目标路径为空。")
-        return
-    }
-    let args = Vec.new<str>()
-    if s.flat { args.push("e") } else { args.push("x") }
-    args.push(s.archive_path.clone())
-    args.push("-o")
-    args.push(dest.clone())
-    if s.overwrite { args.push("-y") }
-    let res = run_cli_password(s.cli.clone(), args, "", s.archive_password.clone())?
+priv fn complete_extract(mut s: State, archive: str, dest: str, open_after: bool, res: RunResult) needs { std.sys.Fs } fails { std.sys.IoError } {
+    s.dialog = .None
     if !res.ok {
+        s.status = "解压失败"
         show_result(mut s, "解压失败", cli_error_text(res))
         return
     }
-    let archive = s.archive_path.clone()
-    s.dialog = .None
-    if s.open_after {
+    if open_after {
         load_local(mut s, dest.clone())?
-        s.status = "已将 ${archive} 解压到 ${dest}"
-    } else {
-        s.status = "已将 ${archive} 解压到 ${dest}"
     }
+    s.status = "已将 ${archive} 解压到 ${dest}"
+    let body = "解压完成。\n\n归档：${archive}\n目标：${dest}"
+    show_result(mut s, "解压完成", body)
 }
 
-priv fn run_test(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
-    if s.mode != .Archive {
-        s.status = "打开压缩包后才能测试"
-        return
+priv fn run_extract(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let plan = match build_extract_plan(mut s) {
+        .Some(value) => value,
+        .None => return,
     }
-    let args = Vec.new<str>()
-    args.push("t")
-    args.push(s.archive_path.clone())
-    let res = run_cli_password(s.cli.clone(), args, "", s.archive_password.clone())?
+    let res = run_cli_password(s.cli.clone(), plan.args.clone(), "", plan.secret.clone())?
+    complete_extract(mut s, plan.archive, plan.destination, plan.open_after, res)?
+}
+
+priv fn complete_test(mut s: State, res: RunResult) {
     let body = if res.ok { "校验通过\n\n" } else { "测试失败（退出码 ${res.code}）\n\n" }
     if !res.stdout.trim().is_empty() { body.push(res.stdout) }
     if !res.stderr.trim().is_empty() {
         if !body.ends_with("\n") { body.push("\n") }
         body.push(res.stderr)
     }
+    s.status = if res.ok { "校验通过".clone() } else { "测试失败".clone() }
     s.menu = 0u8
     s.dialog = .Result
-    s.result_title = "测试压缩包"
+    s.result_title = "测试压缩包".clone()
     s.result_body = clip_text(body, 1800u64)
+}
+
+priv fn run_test(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let plan = match build_test_plan(mut s) {
+        .Some(value) => value,
+        .None => return,
+    }
+    let res = run_cli_password(s.cli.clone(), plan.args.clone(), "", plan.secret.clone())?
+    complete_test(mut s, res)
 }
 
 priv fn run_new_folder(mut s: State) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -1193,13 +1395,14 @@ priv fn apply_format_choice(mut s: State, ix: u64) {
 
 priv fn handle_action(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     s.menu = 0u8
+    if s.dialog == .Context { s.dialog = .None }
     match action {
         .OpenSelected => open_selected(mut s)?
         .GoUp => go_up(mut s)?
         .Refresh => refresh_view(mut s)?
         .OpenAdd => prepare_add(mut s)
         .OpenExtract => prepare_extract(mut s)
-        .TestArchive => run_test(mut s)?
+        .TestArchive => start_test(mut s, mut cmds)?
         .NewFolder => prepare_new_folder(mut s)
         .Rename => prepare_rename(mut s)
         .Delete => prepare_delete(mut s)
@@ -1209,6 +1412,7 @@ priv fn handle_action(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) need
         .SelectAll => {
             if s.mode == .Local || s.mode == .Archive {
                 s.selected = Vec.filled(s.rows.len(), true)
+                if s.rows.len() > 0u64 { s.select_anchor = .Some(0u64) }
                 s.status = "已选择 ${s.rows.len()} 个项目"
             }
         }
@@ -1218,6 +1422,7 @@ priv fn handle_action(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) need
         }
         .InvertSelection => {
             for i in 0..s.selected.len() { s.selected[i] = !s.selected[i] }
+            s.select_anchor = .None
             s.status = "已选择 ${selected_count(s)} 个项目"
         }
         .Quit => cmds.quit(),
@@ -1235,14 +1440,68 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.
         .CloseMenu => s.menu = 0u8
         .RowClick(ix) => {
             if ix < s.rows.len() {
-                if s.selected[ix] {
-                    open_row_at(mut s, ix)?
-                } else {
-                    clear_selection(mut s)
-                    s.selected[ix] = true
-                    s.status = "已选择：${s.rows[ix].name}"
-                }
+                clear_selection(mut s)
+                s.selected[ix] = true
+                s.select_anchor = .Some(ix)
+                s.status = "已选择：${s.rows[ix].name}"
             }
+        }
+        .RowOpen(ix) => {
+            if ix < s.rows.len() { open_row_at(mut s, ix)? }
+        }
+        .RowToggle(ix) => {
+            if ix < s.rows.len() {
+                s.selected[ix] = !s.selected[ix]
+                s.select_anchor = if s.selected[ix] { .Some(ix) } else { .None }
+                s.status = "已选择 ${selected_count(s)} 个项目"
+            }
+        }
+        .RowRange(ix) => {
+            if ix < s.rows.len() {
+                let from = match s.select_anchor {
+                    .Some(anchor) => if anchor < ix { anchor } else { ix },
+                    .None => ix,
+                }
+                let to = match s.select_anchor {
+                    .Some(anchor) => if anchor > ix { anchor } else { ix },
+                    .None => ix,
+                }
+                clear_selection(mut s)
+                for i in from..to + 1u64 { s.selected[i] = true }
+                s.select_anchor = .Some(ix)
+                s.status = "已选择 ${selected_count(s)} 个项目"
+            }
+        }
+        .RowContext { index, x, y } => {
+            if index < s.rows.len() {
+                if !s.selected[index] {
+                    clear_selection(mut s)
+                    s.selected[index] = true
+                    s.select_anchor = .Some(index)
+                }
+                s.context_x = std.f32.clamp(x, 8.0, 800.0)
+                s.context_y = std.f32.clamp(y, 40.0, 440.0)
+                s.dialog = .Context
+                s.menu = 0u8
+                s.status = "已选择 ${selected_count(s)} 个项目"
+            }
+        }
+        .SortBy(column) => {
+            if s.sort_active && s.sort_col == column {
+                s.sort_desc = !s.sort_desc
+            } else {
+                s.sort_col = column
+                s.sort_desc = false
+                s.sort_active = true
+            }
+            sort_rows_now(mut s)
+            let label = match column {
+                1u64 => "大小".clone(),
+                2u64 => "类型".clone(),
+                3u64 => "修改时间".clone(),
+                _ => "名称".clone(),
+            }
+            s.status = if s.sort_desc { "按${label}降序排列" } else { "按${label}升序排列" }
         }
         .SetAddress { value } => s.address = value.clone()
         .GoAddress => {
@@ -1261,11 +1520,12 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.
         .ToggleOverwrite => s.overwrite = !s.overwrite
         .ToggleFlat => s.flat = !s.flat
         .ToggleOpenAfter => s.open_after = !s.open_after
-        .PollCreate => poll_create(mut s, mut cmds)?
+        .ToggleEncryptHeader => s.encrypt_header = !s.encrypt_header
+        .PollJob => poll_job(mut s, mut cmds)?
         .ConfirmDialog => {
             match s.dialog {
                 .Add => start_create(mut s, mut cmds)?
-                .Extract => run_extract(mut s)?
+                .Extract => start_extract(mut s, mut cmds)?
                 .NewFolder => run_new_folder(mut s)?
                 .Rename => run_rename(mut s)?
                 .ConfirmDelete => run_delete(mut s)?
@@ -1274,6 +1534,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.
                 .About => s.dialog = .None
                 .Result => s.dialog = .None
                 .Progress => {}
+                .Context => s.dialog = .None
                 .Password => {
                     let path = s.unlock_path.clone()
                     s.archive_password = s.unlock_password.clone()
@@ -1569,19 +1830,43 @@ priv fn draw_addressbar(s: State, mut v: ui.View<Msg>) {
     v.rect("address_line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(col(0xc8c8c8)) }) })
 }
 
-priv fn draw_columns(mut v: ui.View<Msg>) {
+priv fn sort_label(s: State, label: str, column: u64) -> str {
+    let out = label.clone()
+    if s.sort_active && s.sort_col == column {
+        if s.sort_desc { out.push(" ▼") } else { out.push(" ▲") }
+    }
+    out
+}
+
+priv fn draw_columns(s: State, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style {
         bg: .Some(col(0xf8f8f8)),
         pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 },
     })
-    let text_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col(0x505050)) })
-    let right_st = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right), color: .Some(col(0x505050)) })
+    let left_st = v.style(ui.Style {
+        bg: .Some(col(0xf8f8f8)),
+        hover_bg: .Some(col(0xe5e5e5)),
+        pressed_bg: .Some(col(0xd0d0d0)),
+        pad: ui.Insets.xy(2.0, 2.0),
+        radius: 2.0,
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+        color: .Some(col(0x505050)),
+    })
+    let right_st = v.style(ui.Style {
+        bg: .Some(col(0xf8f8f8)),
+        hover_bg: .Some(col(0xe5e5e5)),
+        pressed_bg: .Some(col(0xd0d0d0)),
+        pad: ui.Insets.xy(2.0, 2.0),
+        radius: 2.0,
+        font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right),
+        color: .Some(col(0x505050)),
+    })
     v.row("columns", ui.Box { w: .Fill, h: .Fixed { pt: 25.0 }, style: st, align: .Center, gap: 8.0 }, |mut v| {
         v.spacer("col_icon", .Fixed { pt: 24.0 }, .Fixed { pt: 1.0 })
-        v.text_box("col_name", "名称", .Fill, .Fixed { pt: 18.0 }, text_st)
-        v.text_box("col_size", "大小", .Fixed { pt: 96.0 }, .Fixed { pt: 18.0 }, right_st)
-        v.text_box("col_kind", "类型", .Fixed { pt: 120.0 }, .Fixed { pt: 18.0 }, text_st)
-        v.text_box("col_mod", "修改时间", .Fixed { pt: 142.0 }, .Fixed { pt: 18.0 }, text_st)
+        v.button_box("col_name", sort_label(s, "名称", 0u64), .Fill, .Fixed { pt: 21.0 }, left_st, Msg.SortBy(0u64))
+        v.button_box("col_size", sort_label(s, "大小", 1u64), .Fixed { pt: 96.0 }, .Fixed { pt: 21.0 }, right_st, Msg.SortBy(1u64))
+        v.button_box("col_kind", sort_label(s, "类型", 2u64), .Fixed { pt: 120.0 }, .Fixed { pt: 21.0 }, left_st, Msg.SortBy(2u64))
+        v.button_box("col_mod", sort_label(s, "修改时间", 3u64), .Fixed { pt: 142.0 }, .Fixed { pt: 21.0 }, left_st, Msg.SortBy(3u64))
     })
     v.rect("columns_line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(col(0xc8c8c8)) }) })
 }
@@ -1624,12 +1909,33 @@ priv fn draw_rows(s: State, mut v: ui.View<Msg>) {
             v.text_box("row_kind", s.rows[i].kind, .Fixed { pt: 120.0 }, .Fixed { pt: 18.0 }, muted_st)
             v.text_box("row_mod", s.rows[i].modified, .Fixed { pt: 142.0 }, .Fixed { pt: 18.0 }, muted_st)
         })
+        v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
+            match ev.kind {
+                .Down { button: .Left, clicks } => {
+                    if ev.mods.cmd || ev.mods.ctrl {
+                        .Send(Msg.RowToggle(i))
+                    } else if ev.mods.shift {
+                        .Send(Msg.RowRange(i))
+                    } else if clicks >= 2u32 {
+                        .Send(Msg.RowOpen(i))
+                    } else {
+                        .Pass
+                    }
+                }
+                .Down { button: .Right, .. } => .Send(Msg.RowContext {
+                    index: i,
+                    x: ui.Rect.left(ev.rect) + ev.x,
+                    y: ui.Rect.top(ev.rect) + ev.y,
+                })
+                _ => .Pass,
+            }
+        }
     }
 }
 
 priv fn draw_table(s: State, mut v: ui.View<Msg>) {
     let white_st = v.style(ui.Style { bg: .Some(col(0xffffff)) })
-    draw_columns(mut v)
+    draw_columns(s, mut v)
     v.scroll("list", ui.Box { w: .Fill, h: .Fill, style: white_st }, |mut v| {
         if s.rows.len() == 0u64 {
             let empty_st = v.style(ui.Style {
@@ -1707,6 +2013,47 @@ priv fn draw_menu_panel(s: State, mut v: ui.View<Msg>) {
         } else {
             menu_item(mut v, "help0", "关于 BloodZip", "", true, Msg.Do(.About))
         }
+    })
+}
+
+priv fn draw_context_menu(s: State, mut v: ui.View<Msg>) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(col(0xffffff)),
+        border_w: 1.0,
+        border: .Some(col(0xa0a0a0)),
+        pad: ui.Insets.xy(2.0, 4.0),
+        shadow_blur: 20.0,
+        shadow_dy: 6.0,
+        shadow_alpha: 0.28,
+        radius: 2.0,
+    })
+    let head_st = v.style(ui.Style {
+        bg: .Some(col(0xf3f6fa)),
+        pad: ui.Insets.xy(10.0, 6.0),
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+        color: .Some(col(0x52606d)),
+    })
+    let one = selected_count(s) == 1u64
+    let any = selected_count(s) > 0u64
+    let local = s.mode == .Local
+    let archive = s.mode == .Archive
+    v.col("context_panel", ui.Box { w: .Fixed { pt: 292.0 }, h: .Hug, style: panel_st }, |mut v| {
+        v.text_box("context_head", "已选择 ${selected_count(s)} 项", .Fill, .Fixed { pt: 24.0 }, head_st)
+        menu_item(mut v, "ctx0", "打开", "", local && one, Msg.Do(.OpenSelected))
+        if archive {
+            menu_separator(mut v, "ctxs1")
+            menu_item(mut v, "ctx1", "解压到…", "", true, Msg.Do(.OpenExtract))
+            menu_item(mut v, "ctx2", "测试压缩包", "", true, Msg.Do(.TestArchive))
+        }
+        if local {
+            menu_separator(mut v, "ctxs2")
+            menu_item(mut v, "ctx3", "添加到压缩包…", "", any, Msg.Do(.OpenAdd))
+            menu_separator(mut v, "ctxs3")
+            menu_item(mut v, "ctx4", "重命名…", "F2", one, Msg.Do(.Rename))
+            menu_item(mut v, "ctx5", "删除…", "", any, Msg.Do(.Delete))
+        }
+        menu_separator(mut v, "ctxs4")
+        menu_item(mut v, "ctx6", "详细信息", cmd_label("I"), any, Msg.Do(.Info))
     })
 }
 
@@ -1790,7 +2137,15 @@ priv fn draw_add_dialog(s: State, mut v: ui.View<Msg>) {
             text_field_hint(mut v, "password", "留空则不加密", s.password, |move value| Msg.SetPassword { value: move value })
             v.text_box("split_lbl", "分卷大小（MiB，所有格式；0 = 不分卷）：", .Fill, .Fixed { pt: 18.0 }, label_style(mut v))
             text_field_hint(mut v, "split_mb", "0", s.split_mb, |move value| Msg.SetSplitSize { value: move value })
-            v.text_box("secret_note", "密码使用 AES-256 加密；文件名和目录名仍可见。密码框以明文显示，请注意周围环境。", .Fill, .Hug, note_style(mut v))
+            if s.add_format == 0u64 {
+                check_row(mut v, "encrypt_header", "同时加密文件名（7z 加密头，隐藏文件名和目录名）", s.encrypt_header, Msg.ToggleEncryptHeader)
+            }
+            let secret_note = if s.add_format == 0u64 && s.encrypt_header {
+                "密码使用 AES-256 加密数据，并加密 7z header；文件名和目录名不可见。密码框以明文显示，请注意周围环境。"
+            } else {
+                "密码使用 AES-256 加密；文件名和目录名仍可见。密码框以明文显示，请注意周围环境。"
+            }
+            v.text_box("secret_note", secret_note, .Fill, .Hug, note_style(mut v))
             v.row("level_row", ui.Box { h: .Hug, gap: 8.0, align: .Center }, |mut v| {
                 v.text_box("level_lbl", "压缩级别：", .Hug, .Fixed { pt: 20.0 }, label_style(mut v))
                 dialog_button(mut v, "lv_minus", "-", false, Msg.LevelDown)
@@ -1885,20 +2240,20 @@ priv fn draw_text_dialog(s: State, mut v: ui.View<Msg>, title: str, body: str, c
 
 priv fn draw_progress_dialog(s: State, mut v: ui.View<Msg>) {
     let panel_st = panel_style(mut v)
-    let dots = match s.create_frame % 4u64 {
+    let dots = match s.pending_frame % 4u64 {
         0u64 => ""
         1u64 => "."
         2u64 => ".."
         _ => "..."
     }
     v.col("progress_panel", ui.Box { w: .Fixed { pt: 560.0 }, h: .Hug, style: panel_st }, |mut v| {
-        dialog_title_plain(mut v, "正在创建压缩包")
+        dialog_title_plain(mut v, job_title_text(s.pending_job))
         v.col("progress_body", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: body_style(mut v) }, |mut v| {
-            v.text_box("progress_msg", "请稍候，BloodZip 正在创建压缩包${dots}", .Fill, .Fixed { pt: 22.0 }, label_style(mut v))
-            v.text_box("progress_target", "目标：${s.pending_target}", .Fill, .Hug, note_style(mut v))
+            v.text_box("progress_msg", "请稍候，BloodZip ${job_title_text(s.pending_job)}${dots}", .Fill, .Fixed { pt: 22.0 }, label_style(mut v))
+            v.text_box("progress_target", "${job_target_label(s.pending_job)}${s.pending_target}", .Fill, .Hug, note_style(mut v))
             v.row("progress_bar", ui.Box { w: .Fill, h: .Fixed { pt: 10.0 }, gap: 3.0, align: .Center }, |mut v| {
                 for i in 0..18u64 {
-                    let active = ((s.create_frame + i) % 18u64) < 4u64
+                    let active = ((s.pending_frame + i) % 18u64) < 4u64
                     let bg = if active { col(0x0078d7) } else { col(0xd8d8d8) }
                     let seg_st = v.style(ui.Style { bg: .Some(bg), radius: 2.0 })
                     v.rect("seg-${i}", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 }, style: seg_st })
@@ -1934,7 +2289,7 @@ priv fn draw_options_dialog(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_about_dialog(s: State, mut v: ui.View<Msg>) {
-    let body = "BloodZip ${VERSION}\n基于 Blood 的原生文件管理器，支持 7z、ZIP、TAR、XZ 和 gzip 压缩包。\n\n7z 容器引擎：Blood（原创实现，未使用 7-Zip C++ 引擎）。\n压缩后端：Blood xz、zip 和 tar 软件包。\n\n支持的 7z 读取编码：Copy、LZMA1、LZMA2、Deflate、Delta、BCJ 过滤器（x86、ARM、ARMThumb、ARM64、PPC、IA64、SPARC、RISC-V），以及 7zAES AES-256 解密（含加密头）。\n写入：7z LZMA2/Copy；ZIP/TAR 并行打包与解码；XZ 多块并行；gzip 多成员并行压缩。所有格式均可使用 .001 分卷；7z 可选 AES-256 加密。\n\n本项目为独立实现；7-Zip 是 Igor Pavlov 的商标。"
+    let body = "BloodZip ${VERSION}\n基于 Blood 的原生文件管理器，支持 7z、ZIP、TAR、XZ 和 gzip 压缩包。\n\n7z 容器引擎：Blood（原创实现，未使用 7-Zip C++ 引擎）。\n压缩后端：Blood xz、zip 和 tar 软件包。\n\n支持的 7z 读取编码：Copy、LZMA1、LZMA2、Deflate、Delta、BCJ 过滤器（x86、ARM、ARMThumb、ARM64、PPC、IA64、SPARC、RISC-V），以及 7zAES AES-256 解密（含加密头）。\n写入：7z LZMA2/Copy；ZIP/TAR 并行打包与解码；XZ 多块并行；gzip 多成员并行压缩。所有格式均可使用 .001 分卷；7z 可选 AES-256 加密，并可同时加密文件名/目录名（7z 加密头）。\n列头可点击排序；Cmd/Ctrl 点击切换多选，Shift 点击选择连续范围，右键打开窗口内操作菜单。\n\n本项目为独立实现；7-Zip 是 Igor Pavlov 的商标。"
     draw_text_dialog(s, mut v, "关于 BloodZip", body, "确定")
 }
 
@@ -1953,22 +2308,33 @@ priv fn draw_dialog_overlay(s: State, mut v: ui.View<Msg>) {
         } else {
             v.button_box("scrim", "", .Fill, .Fill, scrim_st, Msg.CancelDialog)
         }
-        v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
-            match s.dialog {
-                .Add => draw_add_dialog(s, mut v),
-                .Extract => draw_extract_dialog(s, mut v),
-                .Password => draw_password_dialog(s, mut v),
-                .Progress => draw_progress_dialog(s, mut v),
-                .NewFolder => draw_name_dialog(s, mut v, "新建文件夹", "文件夹名称：", "创建"),
-                .Rename => draw_name_dialog(s, mut v, "重命名", "新名称：", "重命名"),
-                .ConfirmDelete => draw_confirm_delete(s, mut v),
-                .Info => draw_text_dialog(s, mut v, s.result_title, s.result_body, "确定"),
-                .Options => draw_options_dialog(s, mut v),
-                .About => draw_about_dialog(s, mut v),
-                .Result => draw_text_dialog(s, mut v, s.result_title, s.result_body, "确定"),
-                .None => {},
-            }
-        })
+        if s.dialog == .Context {
+            v.col("context_frame", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                style: v.style(ui.Style { pad: ui.Insets { left: s.context_x, top: s.context_y, right: 0.0, bottom: 0.0 } }),
+            }, |mut v| {
+                draw_context_menu(s, mut v)
+            })
+        } else {
+            v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+                match s.dialog {
+                    .Add => draw_add_dialog(s, mut v),
+                    .Extract => draw_extract_dialog(s, mut v),
+                    .Password => draw_password_dialog(s, mut v),
+                    .Progress => draw_progress_dialog(s, mut v),
+                    .NewFolder => draw_name_dialog(s, mut v, "新建文件夹", "文件夹名称：", "创建"),
+                    .Rename => draw_name_dialog(s, mut v, "重命名", "新名称：", "重命名"),
+                    .ConfirmDelete => draw_confirm_delete(s, mut v),
+                    .Info => draw_text_dialog(s, mut v, s.result_title, s.result_body, "确定"),
+                    .Options => draw_options_dialog(s, mut v),
+                    .About => draw_about_dialog(s, mut v),
+                    .Result => draw_text_dialog(s, mut v, s.result_title, s.result_body, "确定"),
+                    .Context => {},
+                    .None => {},
+                }
+            })
+        }
     })
 }
 
@@ -2079,10 +2445,25 @@ priv fn apply_startup_state(mut s: State) needs { std.sys.Env } {
     } else if state == "result" {
         show_result(mut s, "示例消息", "校验通过\n\n这是 BloodZip 操作使用的消息对话框。")
     } else if state == "progress" {
+        s.pending_job = .Create
         s.pending_target = std.path.join(s.local_dir.clone(), "archive.7z")
-        s.create_frame = 2u64
+        s.pending_frame = 2u64
         s.dialog = .Progress
         s.status = "正在创建压缩包…"
+    } else if state == "progress-extract" {
+        s.pending_job = .Extract
+        s.pending_target = std.path.join(s.local_dir.clone(), "extracted")
+        s.pending_frame = 2u64
+        s.dialog = .Progress
+        s.status = "正在解压…"
+    } else if state == "context" {
+        if s.rows.len() > 0u64 {
+            s.selected[0u64] = true
+            s.select_anchor = .Some(0u64)
+            s.context_x = 392.0
+            s.context_y = 214.0
+            s.dialog = .Context
+        }
     } else if state == "menu-file" {
         s.menu = 1u8
     } else if state == "menu-edit" {

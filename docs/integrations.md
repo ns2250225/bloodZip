@@ -39,12 +39,14 @@ depending on macOS version). The six services are:
 - **Open with BloodZip** — launches the BloodZip GUI with the selected archive.
 - **添加到压缩包… (BloodZip)** — launches the BloodZip GUI with the selected files/folders already
   selected in the Add dialog. From there the user can choose the archive name and format, a 7z
-  AES-256 password (7z only), a split volume size in MiB (all formats), and the compression level.
-  This is the entry point for multi-volume archives of any format and for password-protected 7z
-  archives from the right-click menu. After pressing 添加, the GUI shows an asynchronous progress
-  dialog with an animated bar and then a completion result dialog summarizing the output path,
-  item count, format, level, split size and encryption, so the right-click flow always gives
-  visible feedback instead of silently returning to the file list.
+  AES-256 password (7z only), whether to encrypt filenames with a 7z encrypted header (7z with
+  password only; checked by default), a split volume size in MiB (all formats), and the
+  compression level. This is the entry point for multi-volume archives of any format and for
+  password-protected 7z archives from the right-click menu. After pressing 添加, the GUI shows an
+  asynchronous progress dialog with an animated bar and then a completion result dialog
+  summarizing the output path, item count, format, level, split size and encryption, so the
+  right-click flow always gives visible feedback instead of silently returning to the file list.
+  Extract and Test inside the GUI use the same asynchronous progress/completion flow.
 
 The Add dialog selects items from one folder. If a single Services call carries items from several
 folders, only those in the first item's folder are preselected; the status bar reports how many

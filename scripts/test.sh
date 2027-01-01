@@ -43,7 +43,7 @@ done > "$IN/big.txt"
 printf '\000\001\002\003\004\005\006\007' > "$IN/raw.bin"
 
 "$BIN" --version > "$TMP/version.txt"
-grep 'BloodZip 0.5.0' "$TMP/version.txt" >/dev/null
+grep 'BloodZip 0.6.0' "$TMP/version.txt" >/dev/null
 ok "prints version"
 "$BIN" --help > "$TMP/help.txt" 2>&1
 grep 'bloodzip a ARCHIVE' "$TMP/help.txt" >/dev/null
@@ -176,6 +176,20 @@ expect_fail "encrypted 7z rejects a wrong password" "$BIN" t "$ENC" -pwrong
 ok "encrypted Copy (level 0) archive round trip"
 expect_fail "encrypted Copy archive rejects a wrong password" "$BIN" t "$TMP/encrypted-copy.7z" -pwrong
 
+# 7z encrypted header: filenames and directory names are not readable without the password.
+HDR="$TMP/encrypted-header.7z"
+expect_fail "--encrypt-header requires a password" \
+  "$BIN" a "$TMP/no-password-header.7z" --encrypt-header hello.txt
+"$BIN" a "$HDR" -mx=6 -p"$PASSWORD" -mhe=on hello.txt empty.txt 资料 big.txt raw.bin >/dev/null
+expect_fail "encrypted-header 7z cannot list names without a password" "$BIN" l "$HDR"
+expect_fail "encrypted-header 7z rejects a wrong password" "$BIN" t "$HDR" -pwrong
+"$BIN" l "$HDR" -p"$PASSWORD" >/dev/null
+"$BIN" t "$HDR" -p"$PASSWORD" >/dev/null
+mkdir -p "$TMP/out-encrypted-header"
+"$BIN" x "$HDR" -o "$TMP/out-encrypted-header" -p"$PASSWORD" >/dev/null
+diff -r "$IN" "$TMP/out-encrypted-header" >/dev/null
+ok "7z encrypted-header round trip with -mhe=on and hidden filenames"
+
 if [ -n "$ZZ" ]; then
   "$ZZ" t -p"$PASSWORD" "$ENC" >/dev/null
   ok "official 7-Zip verifies BloodZip AES-256 archive"
@@ -189,6 +203,11 @@ if [ -n "$ZZ" ]; then
   "$ZZ" a -t7z -psecret -mhe=on "$TMP/official-encrypted-header.7z" hello.txt 资料 >/dev/null
   "$BIN" l "$TMP/official-encrypted-header.7z" -psecret >/dev/null
   ok "reads official 7-Zip archive with encrypted header"
+  "$ZZ" t "$HDR" -p"$PASSWORD" >/dev/null
+  mkdir -p "$TMP/out-official-verify-header"
+  "$ZZ" x "$HDR" -o"$TMP/out-official-verify-header" -p"$PASSWORD" -y >/dev/null
+  diff -r "$IN" "$TMP/out-official-verify-header" >/dev/null
+  ok "official 7-Zip verifies and extracts BloodZip encrypted-header archive"
 fi
 
 # 7z split volumes: 7-Zip naming, transparent join from .001, and encrypted + split.

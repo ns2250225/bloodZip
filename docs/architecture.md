@@ -144,7 +144,11 @@ payload, so parallel packing mainly overlaps header construction and CRC work.
    `std.tasks.par_map` and concatenated in stream order; single-segment streams use the
    ordinary sequential decoder. Both paths verify decoded lengths.
 6. Encrypted headers (`kEncodedHeader`, including official `-mhe=on` archives) are decoded through
-   the same folder/AES chain with the supplied password; our writer never creates them.
+   the same folder/AES chain with the supplied password. Our writer creates this form when
+   requested: the plain metadata header is AES-256 encrypted with its own fresh 16-byte salt/IV,
+   wrapped in an `EncodedHeader` folder described by `AES + Copy` coders, appended after the data
+   stream, and referenced by a later `NextHeaderOffset`. The metadata header's CRC is still
+   validated after decryption, and the `StartHeaderCRC` covers the adjusted offsets/sizes.
 7. Maps non-empty stream-bearing files to flattened substreams in file order. Empty-file
    and directory bitsets are indexed separately exactly as the format specifies.
 
@@ -157,9 +161,10 @@ checks but corrupts the following compressed/Copy stream is reported as `WrongPa
 - `a` recursively walks inputs with `std.sys.Fs.lstat`/`list`, capturing file bytes,
   modification times and explicit directories. Symlinks and special files are refused.
 - `-pPASSWORD`, `--password=PASSWORD` and the `BLOODZIP_PASSWORD` environment variable feed the
-  password to create/list/test/extract (7z only). `-vSIZE` (suffixes k/m/g, minimum 64 KiB)
-  requests split output for any format. Non-7z formats reject password encryption but accept
-  volumes.
+  password to create/list/test/extract (7z only). `--encrypt-header` and 7-Zip-compatible
+  `-mhe=on` request an encrypted 7z header; `-mhe=off` keeps the plain-header default. `-vSIZE`
+  (suffixes k/m/g, minimum 64 KiB) requests split output for any format. Non-7z formats reject
+  password encryption and encrypted-header requests but accept volumes.
 - Archive format inference and the GUI's archive-name check recognise any numbered part whose base
   is a supported archive (`.zip.001`, `.tar.gz.001`, `.xz.002`, ...). File-manager helpers pass the
   selected volume path to the same CLI, which resolves the first part; it is never necessary to
@@ -181,16 +186,25 @@ checks but corrupts the following compressed/Copy stream is reported as `WrongPa
 - Add/Extract/Test run the sibling BloodZip CLI with argv arrays (no shell). The GUI never calls
   7-Zip. Its own selftest drives the same state-machine operations and checks created/extracted
   bytes and folder lifecycle.
-- Confirming Add now starts the CLI detached (stdout/stderr redirected to temporary files and an
-  internal `--status-file=PATH` argument requested), stores no linear process handle in UI state,
-  and returns to the event loop. `Cmds.after` polls the atomic status file every 100 ms, animates a
-  progress bar, then consumes the output files and shows a **创建完成** or failure result dialog.
-  The hidden status option is implemented in `main()` so every CLI failure path still publishes
-  `1`; success publishes `0`. Other GUI operations remain synchronous.
-- The Add dialog can set a split size for every format and a 7z password. When the CLI reports that an archive needs a
-  password, the GUI opens a password dialog and retries. Child processes receive the password via
-  `BLOODZIP_PASSWORD` in their environment, not in argv. `--add-to-archive PATH...` starts the GUI
-  with the selection already loaded in the Add dialog for the file-manager integration.
+- Confirming Add, Extract or Test starts the CLI detached (stdout/stderr redirected to temporary
+  files and an internal `--status-file=PATH` argument requested), stores no linear process handle
+  in UI state, and returns to the event loop. `Cmds.after` polls the atomic status file every
+  100 ms, animates a progress bar, then consumes the output files and shows the corresponding
+  completion or failure result dialog. The hidden status option is implemented in `main()` so
+  every CLI failure path still publishes `1`; success publishes `0`. Only one archive job is
+  active at a time. New Folder, Rename, Delete, Refresh and archive listing remain synchronous.
+- The Add dialog can set a split size for every format, a 7z password, and a checkbox for an
+  encrypted 7z header (passes `--encrypt-header` only when 7z and a password are present). When the
+  CLI reports that an archive needs a password, the GUI opens a password dialog and retries. Child
+  processes receive the password via `BLOODZIP_PASSWORD` in their environment, not in argv.
+  `--add-to-archive PATH...` starts the GUI with the selection already loaded in the Add dialog
+  for the file-manager integration.
+- Row input uses `View.on_input_masked` for the Down event: Cmd/Ctrl sends a toggle-selection
+  message, Shift sends a range message, a double-click sends Open, and modified keys are consumed
+  before the plain-click handler. The row message carries pointer coordinates from the event's
+  node rect (with small local `Rect.left`/`Rect.top` accessors added to the vendored UI package),
+  which positions the in-window context-menu overlay. Column headers send a sort column message;
+  `sort_rows_now` applies a directory-first comparator and remaps selected flags by row name.
 - The main window is a Blood `ui` scene with a menu bar, toolbar, address field and a scrolling
   file list. Dropdown menus and modal dialogs are overlay stacks; native FFI belongs to Blood's
   UI package, not to this application.

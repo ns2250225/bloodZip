@@ -4,7 +4,7 @@
 /// ZIP, TAR, XZ and gzip libraries. All archive bytes are held in memory; see README.md.
 namespace bloodzip
 
-priv const VERSION: str = "0.5.0"
+priv const VERSION: str = "0.6.0"
 priv const MAX_ARCHIVE_BYTES: u64 = 1_073_741_824u64
 
 @derive(Eq, Show, Copy)
@@ -30,6 +30,7 @@ priv struct Args {
     overwrite: bool
     json: bool
     password: str
+    encrypt_header: bool
     volume_bytes: u64
 }
 
@@ -44,6 +45,7 @@ priv fn Args.new() -> Args {
         overwrite: false,
         json: false,
         password: "",
+        encrypt_header: false,
         volume_bytes: 0u64,
     }
 }
@@ -73,13 +75,14 @@ priv fn print_help() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  -mx=0..9                          compression level (default 6; mx=0 stores)")
     std.sys.Stdio.eprintln("  -oDIR, --output=DIR               extraction directory (default .)")
     std.sys.Stdio.eprintln("  -y, --yes                         overwrite existing files")
-    std.sys.Stdio.eprintln("  -pPASSWORD, --password=PASSWORD   7z AES-256 password (plain header; data encrypted)")
+    std.sys.Stdio.eprintln("  -pPASSWORD, --password=PASSWORD   7z AES-256 password (data encrypted)")
+    std.sys.Stdio.eprintln("  --encrypt-header, -mhe=on         also encrypt the 7z header (filenames hidden)")
     std.sys.Stdio.eprintln("  -vSIZE, --volume=SIZE             split output into .001 volumes (any format; suffix k/m/g)")
     std.sys.Stdio.eprintln("  -mhc=off                          accepted compatibility switch (plain headers)")
     std.sys.Stdio.eprintln("  --help, --version")
     std.sys.Stdio.eprintln("")
     std.sys.Stdio.eprintln("Notes: creation makes a new archive; adding to an existing archive is not supported.")
-    std.sys.Stdio.eprintln("7z writing uses LZMA2 (or Copy at -mx=0), one solid folder, and plain headers.")
+    std.sys.Stdio.eprintln("7z writing uses LZMA2 (or Copy at -mx=0) and one solid folder; headers are plain unless -mhe=on.")
     std.sys.Stdio.eprintln("7z LZMA2, ZIP entries, TAR members, XZ blocks and gzip compression use all cores.")
     std.sys.Stdio.eprintln("gzip decompression is sequential; BLOOD_THREADS=N limits the task pool.")
     std.sys.Stdio.eprintln("Encryption is currently supported for 7z archives only; split volumes work for all formats.")
@@ -166,6 +169,16 @@ priv fn parse_args(raw: Vec<str>) -> Args needs { std.sys.Stdio } fails { CliErr
             continue
         }
         if arg == "-mhc=off" {
+            i += 1u64
+            continue
+        }
+        if arg == "--encrypt-header" || arg == "-mhe=on" || arg == "--header-encryption=on" {
+            a.encrypt_header = true
+            i += 1u64
+            continue
+        }
+        if arg == "-mhe=off" || arg == "--header-encryption=off" {
+            a.encrypt_header = false
             i += 1u64
             continue
         }
@@ -785,6 +798,14 @@ priv fn do_create(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio,
             std.sys.Stdio.eprintln("bloodzip: encryption is currently supported for 7z archives only")
             fail CliError.Usage
         }
+        if a.encrypt_header {
+            std.sys.Stdio.eprintln("bloodzip: encrypted 7z headers require the 7z format")
+            fail CliError.Usage
+        }
+    }
+    if a.encrypt_header && a.password.is_empty() {
+        std.sys.Stdio.eprintln("bloodzip: --encrypt-header requires a password (-p or BLOODZIP_PASSWORD)")
+        fail CliError.Usage
     }
     if format == "xz" || format == "gzip" {
         if a.operands.len() != 1u64 {
@@ -812,8 +833,20 @@ priv fn do_create(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio,
             let iv = std.sys.Random.bytes(16u64) catch {
                 e => { std.sys.Stdio.eprintln("7z: cannot obtain random IV: ${std.text.show(e)}"); fail CliError.ArchiveError }
             }
-            sevenz.create_encrypted(sources, a.level, a.password, salt, iv) catch {
-                e => { std.sys.Stdio.eprintln("7z: ${std.text.show(e)}"); fail CliError.ArchiveError }
+            if a.encrypt_header {
+                let header_salt = std.sys.Random.bytes(16u64) catch {
+                    e => { std.sys.Stdio.eprintln("7z: cannot obtain random header salt: ${std.text.show(e)}"); fail CliError.ArchiveError }
+                }
+                let header_iv = std.sys.Random.bytes(16u64) catch {
+                    e => { std.sys.Stdio.eprintln("7z: cannot obtain random header IV: ${std.text.show(e)}"); fail CliError.ArchiveError }
+                }
+                sevenz.create_encrypted_header(sources, a.level, a.password, salt, iv, header_salt, header_iv) catch {
+                    e => { std.sys.Stdio.eprintln("7z: ${std.text.show(e)}"); fail CliError.ArchiveError }
+                }
+            } else {
+                sevenz.create_encrypted(sources, a.level, a.password, salt, iv) catch {
+                    e => { std.sys.Stdio.eprintln("7z: ${std.text.show(e)}"); fail CliError.ArchiveError }
+                }
             }
         }
     } else if format == "zip" {

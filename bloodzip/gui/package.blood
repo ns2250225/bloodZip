@@ -1,6 +1,6 @@
 Package {
     name: "bloodzip_gui"
-    version: "0.5.0"
+    version: "0.6.0"
     entry: "bloodzipgui.main"
     deps: [
         Dep { name: "ui", source: .Path { path: "../vendor/blood-ui/ui" }, allow_ffi: true }

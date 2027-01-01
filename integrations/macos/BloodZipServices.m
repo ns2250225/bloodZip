@@ -251,7 +251,7 @@ static void RunExtractCLI(NSArray<NSString *> *arguments) {
 }
 
 // Opens the GUI Add dialog with every selected item preselected, so the user can choose the
-// archive name, format, 7z AES-256 password and split volume size before creating it.
+// archive name, format, 7z AES-256 password/encrypted header and split volume size before creating it.
 - (void)addToArchive:(NSPasteboard *)pasteboard
             userData:(NSString *)userData
                error:(NSString **)error {

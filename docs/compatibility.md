@@ -2,9 +2,9 @@
 
 ## Feature matrix
 
-| Capability | bloodZip 0.5.0 | Notes |
+| Capability | bloodZip 0.6.0 | Notes |
 |---|---|---|
-| Create `.7z` | Yes | Plain header, one solid folder, LZMA2 for `-mx=1..9`, Copy for `-mx=0`; optional AES-256 data encryption and `.001` split volumes |
+| Create `.7z` | Yes | Plain header by default, one solid folder, LZMA2 for `-mx=1..9`, Copy for `-mx=0`; optional AES-256 data encryption, optional encrypted header (`--encrypt-header` / `-mhe=on`) and `.001` split volumes |
 | Multi-threaded 7z compression/decoding | Yes | LZMA2 input is split into independent dictionary-reset segments; Blood task pool compresses/decodes in parallel. `BLOOD_THREADS=N` limits the pool. Archives remain one 7z folder |
 | Multi-threaded ZIP / TAR / XZ / gzip | Yes, per format stage | ZIP entries compress/decode in parallel; TAR entry packing and CRC verification run in parallel; XZ compression creates multiple blocks in parallel and multi-block decoding is parallel (with sequential fallback); gzip compression emits parallel concatenated standard members. gzip decompression and TAR extraction writes remain sequential |
 | List/test/extract `.7z` | Yes | Plain and encoded headers; linear chains of Copy/LZMA1/LZMA2/Deflate/BCJ/Delta |
@@ -13,7 +13,7 @@
 | 7z empty files and directories | Yes | EmptyStream/EmptyFile and WinAttributes |
 | 7z UTF-16LE names | Yes | UTF-8 ↔ UTF-16 including surrogate pairs |
 | 7z compressed headers | Read | Official 26.07 LZMA1 encoded headers decoded with bounded known-size mode |
-| 7z encrypted headers (`-mhe=on`) | Read | Official AES-256 encrypted headers decode with a password; the writer only creates plain headers |
+| 7z encrypted headers (`-mhe=on`) | Read and write | Official AES-256 encrypted headers decode with a password; BloodZip writes an `EncodedHeader` protected by its own fresh salt/IV and AES-256 header stream, verified by official 7-Zip |
 | 7z folder/pack/substream CRCs | Yes | Every defined CRC is verified |
 | 7z AES-256 data encryption | Yes | 7zAES (`06 F1 07 01`) AES-256-CBC; random 16-byte salt and IV; cycles power 19; SHA-256 KDF over UTF-16LE passwords. Official 7-Zip reads and writes interoperable archives |
 | Split volumes (all formats) | Yes | 7z, ZIP, TAR, XZ and gzip write `.001`, `.002`, ... parts without a base file; readers accept `.001` or any later numbered part and resolve from `.001`. 7z sets remain compatible with official 7-Zip `-v` volumes; split ZIP sets are accepted by official 7-Zip; tested split XZ/gzip/TAR round-trip and split `.tar.gz.001` naming |
@@ -31,8 +31,9 @@
 | 7-Zip File Manager-style GUI | Yes | macOS universal app tested live; Windows GUI cross-built; Linux GUI built natively in GitHub Actions with wgpu-native and bundled in the release archive |
 | In-window menus, toolbar, address bar, file/archive list | Yes | Blood UI; selection, navigation, archive virtual folders |
 | GUI Add / Extract / Test / New Folder / Rename / Delete / Info / Options | Yes | Calls the verified BloodZip CLI or filesystem primitives |
-| GUI create progress and completion feedback | Yes | 添加 starts a detached CLI with temporary output files and a status marker, animates a responsive progress dialog, then shows a 创建完成/error result dialog; selftest drives the async path |
-| GUI drag/drop, copy/move, favorites, tabs, Ctrl-click multi-select, in-window right-click popup | No | See [gui.md](gui.md) |
+| GUI archive jobs and completion feedback | Yes | Add/Extract/Test start a detached CLI with temporary output files and a status marker, animate a responsive progress dialog, then show the create/extract/test result or error dialog; selftest drives all three async paths |
+| GUI column sorting, Cmd/Ctrl multi-select, Shift ranges, in-window row context menu | Yes | Header buttons sort by name/size/kind/modified (directory-first); Cmd/Ctrl toggles, Shift selects a range, double-click opens, right-click opens the row menu; selftest covers the state transitions |
+| GUI drag/drop, copy/move, favorites, tabbed/multi-window interface, column resizing | No | See [gui.md](gui.md) |
 | OS right-click integration | Partial | macOS Finder Services installed/tested; Windows classic registry verbs packaged; Linux Nautilus/Dolphin/Nemo helpers packaged |
 | RAR, ISO, ZIP encryption, Unix permissions, xattrs, ACLs | No | Outside this implementation |
 | Symlinks/hardlinks on create or extract | No | Refused to avoid escaping the extraction root |
@@ -69,11 +70,15 @@ The official macOS arm64 `7zz` binary from the 26.07 release was used as an orac
 - Official AES-256 archives with plain headers (`-mhe=off`) and encrypted headers (`-mhe=on`) are
   read, CRC-checked and extracted by BloodZip with the correct password. Missing and wrong
   passwords fail with explicit errors.
+- BloodZip encrypted-header archives (`--encrypt-header` / `-mhe=on`) pass official
+  `7zz t -p...` and extract byte-for-byte with official `7zz x -p...`; without a password,
+  BloodZip's `l` command cannot read member names. The test suite also verifies the NextHeader
+  begins with the EncodedHeader marker and a wrong password fails header decoding.
 - Official and BloodZip split archives round-trip when opened from their `.7z.001` part.
 
 ## Safety checks in the automated suite
 
-`scripts/test.sh` performs 62 checks on the full local fixture set:
+`scripts/test.sh` performs 67 checks on the full local fixture set:
 
 - Corrupting a packed byte makes `bloodzip t` fail; the test expects a non-zero exit.
 - Official `BCJ` (all eight supported architectures) and `Delta` filter chains with LZMA2
@@ -95,29 +100,32 @@ The official macOS arm64 `7zz` binary from the 26.07 release was used as an orac
 - AES-256 archives are created at levels 0 and 6, listed, CRC-tested and extracted with the correct
   password; missing and wrong passwords fail. The same runs with `--password=` and
   `BLOODZIP_PASSWORD`. A FIPS-197 AES-256 test vector runs in the native Blood test suite.
-- Official 7-Zip verifies BloodZip encrypted and encrypted-split archives; BloodZip reads official
-  encrypted, encrypted-header and split archives.
+- Official 7-Zip verifies BloodZip encrypted, encrypted-header and encrypted-split archives and
+  extracts them; BloodZip reads official encrypted, encrypted-header and split archives.
+- Creating an encrypted 7z header requires a password; its names cannot be listed without one,
+  a wrong password fails, and the correct password lists/tests/extracts. Creating with the hidden
+  status option reports both success and failure for the GUI's detached jobs.
 - Split output is written as `.001`, `.002`, ... without a base file, refuses overwriting without
   `-y`, and removes stale higher-numbered parts after a `-y` rewrite with a different size.
 - Password options are rejected for non-7z output and leave no file behind (split volumes are
   supported for every format now).
 - Creating with the hidden `--status-file=PATH` option reports `0` on success and `1` on failure;
-  the GUI selftest uses this to drive the detached create job, progress state and completion
-  dialog.
+  the GUI selftest uses this to drive detached create/test/extract jobs, progress state and
+  completion dialogs.
 - The official `7zz` oracle is optional in the script; when unavailable, only the checks
   that invoke it are skipped.
 
-`blood test` adds 12 native Blood tests covering varint boundaries (including 64-bit
+`blood test` adds 13 native Blood tests covering varint boundaries (including 64-bit
 values), UTF-16 surrogate pairs, FILETIME conversion, portable names, LZMA2/Copy and
-directory-only archives, corruption, CLI basename/format/output-name helpers, and an AES-256
-FIPS-197 encryption/decryption vector.
+directory-only archives, encrypted-header round-trip/hidden metadata, corruption, CLI
+basename/format/output-name helpers, and an AES-256 FIPS-197 encryption/decryption vector.
 
 ## Platform artifacts
 
 | Platform | Artifact | Build path | Runtime validation |
 |---|---|---|---|
-| macOS 15+ arm64 | `dist/bloodzip-macos-arm64` | Native Blood + Homebrew Clang 22 | Built and exercised with the 62-check suite on this Mac |
-| macOS 15+ x86-64 | `dist/bloodzip-macos-x64` | Blood `macos-x64` target + Homebrew Clang 22 | Exercised with the 62-check suite under Rosetta 2 on this Mac |
+| macOS 15+ arm64 | `dist/bloodzip-macos-arm64` | Native Blood + Homebrew Clang 22 | Built and exercised with the 67-check suite on this Mac |
+| macOS 15+ x86-64 | `dist/bloodzip-macos-x64` | Blood `macos-x64` target + Homebrew Clang 22 | Exercised with the 67-check suite under Rosetta 2 on this Mac |
 | Linux x86-64 (glibc 2.27+) | `dist/bloodzip-linux-x64`, `dist/bloodzip-gui-linux-x64` | Blood target `linux-x64`; GUI built in Actions with Clang 19 + wgpu-native v29 | The Actions `linux` job runs the CLI test suite (the Windows-fixture BCJ branch is skipped there) and the GUI operation selftest; desktop menus were not loaded in a full desktop session |
 | Windows 10+ x86-64 | `dist/bloodzip-windows-x64.exe`, `dist/bloodzip-gui-windows-x64.exe` | Blood target `windows-x64` + blood-zig + Zig 0.17.1 (MinGW-w64 ABI) | Built in Actions; PE structure checked; not run on Windows |
 | macOS universal GUI | `dist/BloodZip.app` | Blood UI + Arm64/x86-64 lipo | Offscreen Metal renders on both slices, GUI operation selftest, live window launch; ad-hoc signed |
@@ -146,19 +154,26 @@ Structural results from `scripts/verify-artifacts.sh`:
 ## GUI and shell integration verification
 
 - `scripts/test-gui.sh` drives the GUI state machine without a window: it creates 7z, ZIP, TAR, XZ
-  and gzip archives, drives the asynchronous create path (progress state, detached CLI, status
-  polling and completion dialog), creates `.001` split archives for all five formats, creates an
-  encrypted split 7z, verifies both its correct- and wrong-password flows, extracts and compares files, checks the
-  CLI's Test result, then creates, renames and deletes a folder. All operations passed with the
-  packaged Blood binaries.
+  and gzip archives, drives the asynchronous create/test/extract paths (progress state, detached
+  CLI, status polling and completion dialogs), creates `.001` split archives for all five formats,
+  creates encrypted-header and data-only AES-256 7z archives (including an encrypted split 7z),
+  verifies correct- and wrong-password flows, sorts columns, toggles/ranges multi-selection,
+  opens/closes the context menu, double-click-opens a folder, extracts and compares files, checks
+  the CLI's Test result, then creates, renames and deletes a folder. All operations passed with
+  the packaged Blood binaries.
 - The packaged universal `BloodZip.app` rendered six real UI states offscreen through Metal:
-  local folder, archive view, Add dialog, Extract dialog, File menu and the password dialog.
-  The arm64 and Rosetta x86-64 slices were both rendered. Additional Options/About screenshots are included in
-  [docs/screenshots](screenshots).
+  local folder, archive view, Extract dialog, File menu, in-window context menu and Extract
+  progress dialog. The arm64 and Rosetta x86-64 slices were both rendered. Additional Add,
+  password, Options and About screenshots are included in [docs/screenshots](screenshots).
 - A live `open dist/BloodZip.app --args <archive>` launch produced a 1120×720 window titled
   `BloodZip`, confirmed through native window enumeration. The automation host lacked macOS
   Screen Recording/Accessibility permission, so visual verification used the app's own headless
   Metal screenshots.
+- A live 0.6.0 window check through the accessibility API exercised the new pointer paths:
+  invoking the 大小 header twice changed its label to 大小 ▲/▼ and reordered files, Cmd-clicks
+  selected multiple rows, Shift-click extended to all three, right-click opened the row context
+  menu, the 详细信息 item opened the result dialog, double-click entered a subfolder, and the
+  toolbar 解压 action produced the asynchronous 解压完成 dialog and loaded the extracted folder.
 - macOS Finder Services: LaunchServices shows the provider with its service list; a native
   `NSPerformService` caller exercised Extract Here, Extract to Folder, Compress to 7z,
   Compress to ZIP, Open with BloodZip and the new 添加到压缩包… (BloodZip) action with real file
@@ -179,7 +194,9 @@ Structural results from `scripts/verify-artifacts.sh`:
 ## 7z writer details
 
 - Signature: `37 7A BC AF 27 1C`, version 0.4, CRC32-protected start header.
-- Next header: always plain `kHeader`; no EncodedHeader on write.
+- Next header: plain `kHeader` by default. With `--encrypt-header` / `-mhe=on` (GUI: encrypted
+  filenames checkbox), the writer emits `kEncodedHeader` describing an AES-256-encrypted header
+  stream with a fresh 16-byte salt/IV; the start header's offset covers both packed regions.
 - Main streams: one folder, one packed stream, Copy or LZMA2.
 - With a password, the folder's coder chain is AES-256-CBC → LZMA2 (or AES-256-CBC → Copy for
   `-mx=0`), with 16-byte random salt/IV, cycles power 19, and 7-Zip KDF pack-size/padding rules.

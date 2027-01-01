@@ -77,7 +77,7 @@ foreach ($flavor in @(
         -Label "Compress Current Folder to $($flavor.Name) with BloodZip" -HelperAction $action -ArgumentToken '%V'
 }
 
-# Opens the GUI Add dialog (name, format, 7z AES-256 password, split volume size).
+# Opens the GUI Add dialog (name, format, 7z AES-256 password, encrypted header, split volume size).
 Set-BloodZipGuiVerb -ParentKey (Join-Path $classes '*\shell') -VerbKey 'BloodZip.AddToArchive' `
     -Label 'Add to Archive with BloodZip...' -ArgumentToken '%1'
 Set-BloodZipGuiVerb -ParentKey (Join-Path $classes 'Directory\shell') -VerbKey 'BloodZip.AddToArchive' `
@@ -108,7 +108,7 @@ Write-Host "BloodZip installed to $InstallDir"
 Write-Host 'Registered per-user Explorer context-menu entries:'
 Write-Host '  Extract Here / Extract to Folder (for .7z, .zip, .tar, .xz, .gz and their .001 split volumes)'
 Write-Host '  Compress to 7z / Compress to ZIP (file, folder, folder background; single selection)'
-Write-Host '  Add to Archive (opens the BloodZip dialog for format, split volumes and 7z encryption)'
+Write-Host '  Add to Archive (opens the BloodZip dialog for format, split volumes and 7z encryption/header options)'
 Write-Host '  Open with BloodZip (single selection)'
 Write-Host 'Windows 11 shows classic registry verbs under "Show more options".'
 if ($Associate) {

@@ -276,7 +276,7 @@ pub fn password_utf16(password: str) -> Vec<u8> fails { Error } {
 
 /// Build a deterministic 7z archive from directory-ordered sources.
 pub fn create(sources: Vec<Source>, level: u64) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
-    create_inner(sources, level, "", Vec.new<u8>(), Vec.new<u8>())?
+    create_inner(sources, level, "", Vec.new<u8>(), Vec.new<u8>(), false, Vec.new<u8>(), Vec.new<u8>())?
 }
 
 /// Build a 7z archive with AES-256 encryption of the packed LZMA2/Copy stream (plain header).
@@ -285,11 +285,65 @@ pub fn create_encrypted(
     sources: Vec<Source>, level: u64, password: str, salt: [u8], iv: [u8],
 ) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
     if password.is_empty() { fail Error.EncryptionFailed }
-    create_inner(sources, level, password, salt, iv)?
+    create_inner(sources, level, password, salt, iv, false, Vec.new<u8>(), Vec.new<u8>())?
+}
+
+/// Build a 7z archive whose metadata header is encrypted as well as its packed data stream.
+/// A second fresh salt and IV are required for the header; callers must not reuse the data ones.
+pub fn create_encrypted_header(
+    sources: Vec<Source>, level: u64, password: str, salt: [u8], iv: [u8], header_salt: [u8], header_iv: [u8],
+) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
+    if password.is_empty() { fail Error.EncryptionFailed }
+    create_inner(sources, level, password, salt, iv, true, header_salt, header_iv)?
+}
+
+priv fn encrypted_header_parts(
+    header: [u8], password: str, pack_pos: u64, header_salt: [u8], header_iv: [u8],
+) -> (Vec<u8>, Vec<u8>) fails { Error } {
+    if header_salt.len() != 16u64 || header_iv.len() != 16u64 { fail Error.EncryptionFailed }
+    let password_bytes = password_utf16(password)?
+    let props = aes7z.make_props(header_salt, header_iv) catch { _ => fail Error.EncryptionFailed }
+    let packed = aes7z.encrypt_with_props(password_bytes, props, header) catch {
+        _ => fail Error.EncryptionFailed
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x17u8)
+    out.push_byte(0x06u8)
+    write_varint(mut out, pack_pos)
+    write_varint(mut out, 1u64)
+    out.push_byte(0x09u8)
+    write_varint(mut out, packed.len())
+    out.push_byte(0u8)
+    out.push_byte(0x07u8)
+    out.push_byte(0x0bu8)
+    write_varint(mut out, 1u64)
+    out.push_byte(0u8)
+    write_varint(mut out, 2u64)
+    out.push_byte(0x24u8)
+    out.push_byte(0x06u8)
+    out.push_byte(0xf1u8)
+    out.push_byte(0x07u8)
+    out.push_byte(0x01u8)
+    write_varint(mut out, props.len())
+    out.push_bytes(props)
+    out.push_byte(0x01u8)
+    out.push_byte(0x00u8)
+    write_varint(mut out, 1u64)
+    write_varint(mut out, 0u64)
+    out.push_byte(0x0cu8)
+    write_varint(mut out, header.len())
+    write_varint(mut out, header.len())
+    out.push_byte(0x0au8)
+    out.push_byte(1u8)
+    out.push_u32_le(std.hash.crc32(header))
+    out.push_byte(0u8)
+    out.push_byte(0u8)
+    (packed, out.into_vec())
 }
 
 priv fn create_inner(
     sources: Vec<Source>, level: u64, password: str, salt: [u8], iv: [u8],
+    encrypt_header: bool, header_salt: [u8], header_iv: [u8],
 ) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
     if level > 9u64 { fail Error.CompressionFailed }
     if sources.len() > MAX_ENTRIES { fail Error.LimitExceeded }
@@ -467,18 +521,27 @@ priv fn create_inner(
     h.push_byte(0u8)
     h.push_byte(0u8)
     let header = h.into_vec()
+    if encrypt_header && !encrypted { fail Error.EncryptionFailed }
+    let header_packed = Vec.new<u8>()
+    let next_header = header.clone()
+    if encrypt_header {
+        let (packed_header, encoded_header) = encrypted_header_parts(header, password, packed.len(), header_salt, header_iv)?
+        header_packed = packed_header
+        next_header = encoded_header
+    }
     let start = std.bytes.Bytes.new()
     for b in MAGIC { start.push_byte(b) }
     start.push_byte(VERSION_MAJOR)
     start.push_byte(VERSION_MINOR)
     let start_header = std.bytes.Bytes.new()
-    start_header.push_u64_le(packed.len())
-    start_header.push_u64_le(header.len())
-    start_header.push_u32_le(std.hash.crc32(header))
+    start_header.push_u64_le(packed.len() + header_packed.len())
+    start_header.push_u64_le(next_header.len())
+    start_header.push_u32_le(std.hash.crc32(next_header))
     start.push_u32_le(std.hash.crc32(start_header.view_of()))
     start.push_bytes(start_header.view_of())
     start.push_bytes(packed)
-    start.push_bytes(header)
+    if encrypt_header { start.push_bytes(header_packed) }
+    start.push_bytes(next_header)
     start.into_vec()
 }
 
@@ -1397,6 +1460,28 @@ test "copy archive round trips" {
         let entries = Archive.into_entries(from_bytes(bytes)?)
         assert entries.len() == 1u64
         assert entries[0u64].data.len() == 18u64
+    }
+}
+
+test "encrypted 7z header hides metadata and round trips" {
+    provide { std.tasks.PoolTasks } {
+        let sources = Vec.new<Source>()
+        sources.push(Source.file("hidden-name.txt", std.bytes.of_str("top secret payload"), 0i64))
+        let salt = Vec.filled(16u64, 0x11u8)
+        let iv = Vec.filled(16u64, 0x22u8)
+        let header_salt = Vec.filled(16u64, 0x33u8)
+        let header_iv = Vec.filled(16u64, 0x44u8)
+        let bytes = create_encrypted_header(sources, 6u64, "header-password", salt, iv, header_salt, header_iv)?
+        let offset = std.bytes.load_u64_le(bytes, 12u64)
+        assert bytes[32u64 + offset] == 0x17u8
+        let entries = Archive.into_entries(from_bytes_with_password(bytes, "header-password")?)
+        assert entries.len() == 1u64
+        assert entries[0u64].name == "hidden-name.txt"
+        assert entries[0u64].data.len() == 18u64
+        let without_password = try from_bytes(bytes)
+        assert without_password.is_err()
+        let wrong_password = try from_bytes_with_password(bytes, "wrong-password")
+        assert wrong_password.is_err()
     }
 }
 

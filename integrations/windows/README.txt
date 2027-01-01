@@ -34,7 +34,8 @@ Registered menu actions:
     work the same way, and later numbered parts can also be passed to the CLI/GUI)
   * Compress to 7z / Compress to ZIP for a file, a folder, or the current folder background
   * Add to Archive with BloodZip... opens the Add dialog for a file, folder, or the current
-    folder, where a 7z password (AES-256), split volume size and format can be chosen
+    folder, where a 7z password (AES-256), encrypted filenames (7z encrypted header), split
+    volume size and format can be chosen
   * Open with BloodZip
 
 Limitations:
@@ -42,9 +43,10 @@ Limitations:
   * Extracting onto existing files first runs without -y and shows a Yes/No overwrite prompt on
     a conflict. Only Yes retries with -y; No keeps existing files. Files already extracted before
     the conflict remain. Creating a new archive refuses an existing output destination.
-  * Password encryption is 7z-only. The 7z header remains unencrypted (file names are visible).
-    Split volumes work for every format (7z, ZIP, TAR, XZ, gzip) and use .001, .002, ...
-    suffixes; they are read automatically from the first volume.
+  * Password encryption is 7z-only. The Add dialog encrypts filenames by default via a 7z
+    encrypted header; uncheck it to leave the header plain. Split volumes work for every
+    format (7z, ZIP, TAR, XZ, gzip) and use .001, .002, ... suffixes; they are read
+    automatically from the first volume.
   * Default parallel paths: 7z LZMA2, ZIP entries, TAR packing/CRC, multi-block XZ and
     multi-member gzip compression. Gzip decompression and TAR file writes stay sequential.
     Set BLOOD_THREADS=N to limit the task pool.
