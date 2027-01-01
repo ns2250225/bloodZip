@@ -185,6 +185,8 @@ bloodzip a disk.img.gz disk.img
 
 **分卷自动识别解压**：选中 `.7z.001` 分卷（macOS 与命令行也支持 `.7z.002` 等后续编号卷）后，右键的 **Extract Here / Extract to Folder（解压到当前文件夹/同名文件夹）**会交给 BloodZip 自动识别并从第一卷拼接解压，无需手动改名或先合并。macOS Finder Services 通过 `public.data` 接收 `.7z.NNN` 文件并由 `IsArchive` 识别；Windows 为 `.001` 注册解压动词，PowerShell helper 同时修正以分卷名为目标文件夹名的推导；Linux 的 Nautilus/Dolphin/Nemo helper 也识别 `.7z.NNN` 分卷。Linux 的 Nemo 菜单按 `.001` 扩展名匹配，Dolphin 额外匹配 `application/octet-stream`。
 
+如果解压目标位置已有同名文件，右键解压会先弹出**是否覆盖**确认（macOS 为“覆盖/不覆盖”按钮，Windows 为 Yes/No，Linux 通过 zenity/kdialog/yad）。只有确认覆盖后才会带 `-y` 重试；选择不覆盖会停止解压并保留现有文件。创建新压缩包不会静默覆盖已有输出。
+
 ## 右键菜单集成
 
 ### macOS 当前用户安装

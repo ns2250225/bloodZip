@@ -17,6 +17,7 @@
 | 7z AES-256 data encryption | Yes | 7zAES (`06 F1 07 01`) AES-256-CBC; random 16-byte salt and IV; cycles power 19; SHA-256 KDF over UTF-16LE passwords. Official 7-Zip reads and writes interoperable archives |
 | 7z split volumes | Yes | Writes `.7z.001`, `.7z.002`, ...; reads a set transparently from `.001` or any later numbered part; compatible with official 7-Zip `-v` volumes |
 | Right-click extraction of split volumes | Yes | CLI/GUI recognise `.7z.NNN` and resolve from `.001`; macOS Finder Services and Windows `.001` verbs expose Extract Here/Extract to Folder; Linux helper accepts `.7z.NNN` |
+| Right-click overwrite handling | Confirm | Extraction tries without `-y`; on an existing-file conflict, the helper asks for confirmation and retries with `-y` only after approval. Decline keeps existing files; files already extracted before the conflict remain |
 | 7z BCJ (x86, ARM, ARMThumb, ARM64, PPC, IA64, SPARC, RISC-V) | Read | Linear chains such as BCJ+LZMA2 (official default for x86 executables) and BCJ+Deflate verified |
 | 7z Delta | Read | Official Delta+LZMA2 chain verified byte-for-byte |
 | 7z BCJ2 and other multi-input codecs | No | Complex folders are rejected; no silent misdecode |

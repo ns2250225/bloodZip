@@ -74,6 +74,37 @@ static void ShowAlert(NSString *title, NSString *body) {
     });
 }
 
+static BOOL RunCLIOnce(NSString *cli, NSArray<NSString *> *arguments, NSString **output, int *status) {
+    NSTask *task = [[NSTask alloc] init];
+    task.executableURL = [NSURL fileURLWithPath:cli];
+    task.arguments = arguments;
+    NSPipe *pipe = [NSPipe pipe];
+    task.standardOutput = pipe;
+    task.standardError = pipe;
+    NSError *launchError = nil;
+    @try {
+        if (![task launchAndReturnError:&launchError]) {
+            ShowAlert(@"BloodZip could not start", launchError.localizedDescription ?: @"Unknown launch error");
+            return NO;
+        }
+        NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
+        [task waitUntilExit];
+        *status = task.terminationStatus;
+        *output = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+        return YES;
+    } @catch (NSException *exception) {
+        ShowAlert(@"BloodZip could not run", exception.reason ?: @"Unknown exception");
+        return NO;
+    }
+}
+
+static void ReportFailure(NSString *message, int status) {
+    if (message.length == 0) {
+        message = [NSString stringWithFormat:@"The operation failed (exit code %d).", status];
+    }
+    ShowAlert(@"BloodZip operation failed", message);
+}
+
 static void RunCLI(NSArray<NSString *> *arguments) {
     NSString *cli = [[NSBundle mainBundle] pathForResource:@"bloodzip" ofType:nil];
     if (cli.length == 0) {
@@ -81,29 +112,52 @@ static void RunCLI(NSArray<NSString *> *arguments) {
         return;
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSTask *task = [[NSTask alloc] init];
-        task.executableURL = [NSURL fileURLWithPath:cli];
-        task.arguments = arguments;
-        NSPipe *pipe = [NSPipe pipe];
-        task.standardOutput = pipe;
-        task.standardError = pipe;
-        NSError *launchError = nil;
-        @try {
-            if (![task launchAndReturnError:&launchError]) {
-                ShowAlert(@"BloodZip could not start", launchError.localizedDescription ?: @"Unknown launch error");
+        NSString *message = @"";
+        int status = 0;
+        if (RunCLIOnce(cli, arguments, &message, &status) && status != 0) {
+            ReportFailure(message, status);
+        }
+    });
+}
+
+static BOOL ConfirmOverwrite(void) {
+    __block BOOL overwrite = NO;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        [NSApp activateIgnoringOtherApps:YES];
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.messageText = @"目标位置已有同名文件";
+        alert.informativeText = @"是否用压缩包中的内容覆盖已有文件？选择“不覆盖”会保留现有文件并停止解压，已解压的其他文件会保留。";
+        [alert addButtonWithTitle:@"覆盖"];
+        [alert addButtonWithTitle:@"不覆盖"];
+        overwrite = [alert runModal] == NSAlertFirstButtonReturn;
+    });
+    return overwrite;
+}
+
+// Finder extraction keeps the CLI's safe default first. Only after the user explicitly confirms
+// overwriting does it retry with -y; other failures still go through the normal error alert.
+static void RunExtractCLI(NSArray<NSString *> *arguments) {
+    NSString *cli = [[NSBundle mainBundle] pathForResource:@"bloodzip" ofType:nil];
+    if (cli.length == 0) {
+        ShowAlert(@"BloodZip", @"The bundled bloodzip command was not found.");
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray<NSString *> *args = [arguments mutableCopy];
+        for (int attempt = 0; attempt < 2; attempt++) {
+            NSString *message = @"";
+            int status = 0;
+            if (!RunCLIOnce(cli, args, &message, &status)) return;
+            if (status == 0) return;
+            if (attempt == 0 && [message containsString:@"refusing to overwrite existing path"]) {
+                if (ConfirmOverwrite()) {
+                    [args addObject:@"-y"];
+                    continue;
+                }
                 return;
             }
-            NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
-            [task waitUntilExit];
-            if (task.terminationStatus != 0) {
-                NSString *message = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-                if (message.length == 0) {
-                    message = [NSString stringWithFormat:@"The operation failed (exit code %d).", task.terminationStatus];
-                }
-                ShowAlert(@"BloodZip operation failed", message);
-            }
-        } @catch (NSException *exception) {
-            ShowAlert(@"BloodZip could not run", exception.reason ?: @"Unknown exception");
+            ReportFailure(message, status);
+            return;
         }
     });
 }
@@ -128,7 +182,7 @@ static void RunCLI(NSArray<NSString *> *arguments) {
     for (NSURL *url in urls) {
         if (!IsArchive(url)) continue;
         NSString *parent = url.URLByDeletingLastPathComponent.path;
-        RunCLI(@[@"x", url.path, @"-o", parent]);
+        RunExtractCLI(@[@"x", url.path, @"-o", parent]);
     }
 }
 
@@ -146,7 +200,7 @@ static void RunCLI(NSArray<NSString *> *arguments) {
         NSString *stem = ArchiveStem(url);
         if (stem.length == 0) stem = @"extracted";
         NSString *destination = [parent stringByAppendingPathComponent:stem];
-        RunCLI(@[@"x", url.path, @"-o", destination]);
+        RunExtractCLI(@[@"x", url.path, @"-o", destination]);
     }
 }
 

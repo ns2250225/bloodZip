@@ -38,6 +38,9 @@ Registered menu actions:
 
 Limitations:
   * These are classic registry verbs. Windows 11 shows them under "Show more options".
+  * Extracting onto existing files first runs without -y and shows a Yes/No overwrite prompt on
+    a conflict. Only Yes retries with -y; No keeps existing files. Files already extracted before
+    the conflict remain. Creating a new archive refuses an existing output destination.
   * Encryption, password-protected archive opening and multi-volume archives are 7z features.
     The 7z header remains unencrypted (file names are visible). Volumes use the .7z.001,
     .7z.002, ... naming scheme and are read automatically when the first volume is opened.

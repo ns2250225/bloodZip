@@ -42,6 +42,47 @@ run_cli() {
   return 1
 }
 
+confirm_overwrite() {
+  question="The destination already contains the same file names. Overwrite existing files with the archive contents? Choose No to keep existing files and stop extracting."
+  if command -v zenity >/dev/null 2>&1; then
+    if zenity --question --title=BloodZip --text="$question" >/dev/null 2>&1; then return 0; fi
+    return 1
+  fi
+  if command -v kdialog >/dev/null 2>&1; then
+    if kdialog --title BloodZip --yesno "$question" >/dev/null 2>&1; then return 0; fi
+    return 1
+  fi
+  if command -v yad >/dev/null 2>&1; then
+    if yad --question --title=BloodZip --text="$question" >/dev/null 2>&1; then return 0; fi
+    return 1
+  fi
+  notify_error "Cannot show an overwrite confirmation dialog. Install zenity, kdialog or yad."
+  return 2
+}
+
+run_extract() {
+  extract_archive=$1
+  extract_dest=$2
+  extract_log=$(mktemp "${TMPDIR:-/tmp}/bloodzip-context.XXXXXX") || extract_log=/dev/null
+  if "$CLI" x "$extract_archive" -o "$extract_dest" >"$extract_log" 2>&1; then
+    [ "$extract_log" = /dev/null ] || rm -f -- "$extract_log"
+    return 0
+  fi
+  if [ "$extract_log" != /dev/null ] && grep -q 'refusing to overwrite existing path' "$extract_log"; then
+    if confirm_overwrite; then
+      rm -f -- "$extract_log"
+      run_cli x "$extract_archive" -o "$extract_dest" -y || exit 1
+      return 0
+    fi
+    rm -f -- "$extract_log"
+    return 1
+  fi
+  if [ -s "$extract_log" ]; then extract_message=$(cat -- "$extract_log"); else extract_message="The BloodZip operation failed."; fi
+  [ "$extract_log" = /dev/null ] || rm -f -- "$extract_log"
+  notify_error "$extract_message"
+  return 1
+}
+
 is_7z_volume() {
   leaf=$(basename -- "$1")
   case "$leaf" in
@@ -77,7 +118,7 @@ case "$action" in
     for path in "$@"; do
       is_archive "$path" || continue
       parent=$(dirname -- "$path")
-      run_cli x "$path" -o "$parent" || exit 1
+      run_extract "$path" "$parent" || exit 1
     done
     ;;
   extract-to-folder)
@@ -92,7 +133,7 @@ case "$action" in
         stem=${leaf%.*}
       fi
       [ -n "$stem" ] || stem=extracted
-      run_cli x "$path" -o "$parent/$stem" || exit 1
+      run_extract "$path" "$parent/$stem" || exit 1
     done
     ;;
   compress-7z|compress-zip)

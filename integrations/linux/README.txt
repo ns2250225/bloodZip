@@ -53,8 +53,12 @@ Notes and limitations
   * The GUI is built and its operation-level selftest is run in GitHub Actions; the
     macOS-built artifacts also undergo live-window testing. Desktop menus differ by
     file manager and may require a re-login or file-manager restart after install.
-  * Existing output files are never silently overwritten by the context-menu helper;
-    it runs the CLI without -y and reports refusal as an error.
+  * Existing output files are never silently overwritten by the context-menu helper:
+    extraction first runs without -y and, on a conflict, asks for confirmation through
+    zenity, kdialog or yad before retrying with -y. Choosing No stops extraction and keeps
+    the existing files; files already extracted before the conflict remain. Without a
+    supported dialog tool the refusal is reported as an error. Archive creation never
+    passes -y.
   * The GUI uses one synchronous worker and supports 7z/ZIP/TAR/XZ/gzip. Archive
     update/delete inside an existing archive, RAR and ISO are not implemented.
   * Password encryption and split volumes apply to 7z archives. AES-256 encrypts the

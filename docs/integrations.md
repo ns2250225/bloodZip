@@ -68,9 +68,12 @@ What was verified:
   The new action opened the GUI Add dialog with the selected paths and the `--add-to-archive`
   argument; the GUI was also driven headlessly to confirm that the requested rows are selected and
   that password/split fields render.
-- The helper avoids `-y`: it refuses to silently overwrite an existing output archive, and
-  extraction conflicts are reported instead of overwritten. The CLI may have written earlier
-  members before a later conflict; resolve conflicts in Finder or use the GUI.
+- Extraction first runs without `-y`. If a destination file already exists, the provider asks
+  “目标位置已有同名文件 … 是否用压缩包中的内容覆盖” with **覆盖 / 不覆盖**; only after the user
+  chooses 覆盖 does it retry with `-y`. Choosing 不覆盖 stops extraction and leaves existing files
+  untouched. Members extracted before the conflict are not rolled back, and other CLI failures are
+  still reported in an alert. Creating a new archive never uses `-y` and refuses to replace an
+  existing output archive.
 
 Uninstall:
 
@@ -104,7 +107,9 @@ The installer copies the files to `%LOCALAPPDATA%\Programs\BloodZip` and writes 
 
 `-Associate` additionally registers the `BloodZip.Archive` ProgID and `OpenWithProgids` entries,
 but does not force Windows' protected default-app choice. The helper uses PowerShell and shows a
-message box on failure. It never passes `-y`; existing output archives are refused.
+message box on failure. Extraction retries with `-y` only after the user confirms an overwrite
+prompt for existing files; if the user declines, the existing files remain. Archive creation still
+refuses to replace an existing output archive.
 
 Limitations:
 
@@ -169,8 +174,10 @@ volume size; they do not add any new shell-specific archive logic beyond the sha
 
 Linux desktop context menus are file-manager specific; there is no single API shared by Nautilus,
 Dolphin, Nemo, Thunar, etc. This package supplies native extensions for the three major file
-managers rather than claiming a universal shell extension. Existing outputs are refused, never
-silently overwritten.
+managers rather than claiming a universal shell extension. Extraction that hits an existing file
+asks for confirmation through zenity, kdialog or yad before retrying with `-y`; without any of
+those dialog tools it reports the refusal as an error. Existing outputs are never overwritten
+silently, and archive creation still refuses existing destinations.
 
 Uninstall with `./uninstall-context.sh` from the extracted package folder. It removes only the
 files and menu entries created by this installer.

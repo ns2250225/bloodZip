@@ -30,6 +30,23 @@ if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {
     exit 1
 }
 
+function Invoke-ExtractWithPrompt {
+    param([string]$Archive, [string]$Destination)
+    $output = & $cli x $Archive -o $Destination 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -and $output -match 'refusing to overwrite existing path') {
+        Add-Type -AssemblyName System.Windows.Forms
+        $answer = [System.Windows.Forms.MessageBox]::Show(
+            "The destination already contains the same file name. Overwrite existing files with the archive contents? Choose No to keep existing files and stop extracting. Other files already extracted remain in place.",
+            'BloodZip',
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Question
+        )
+        if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        $output = & $cli x $Archive -o $Destination -y 2>&1 | Out-String
+    }
+    if ($LASTEXITCODE -ne 0) { throw $output.Trim() }
+}
+
 try {
     if (-not (Test-Path -LiteralPath $Path)) {
         throw "The selected path does not exist: $Path"
@@ -38,8 +55,7 @@ try {
     $parent = Split-Path -Parent $Path
 
     if ($Action -eq 'ExtractHere') {
-        $output = & $cli x $Path -o $parent 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) { throw $output.Trim() }
+        Invoke-ExtractWithPrompt -Archive $Path -Destination $parent
     } elseif ($Action -eq 'ExtractToFolder') {
         if ($item.Name -match '(?i)\.7z\.\d{3,}$') {
             $base = $item.Name -replace '(?i)\.7z\.\d{3,}$', ''
@@ -48,8 +64,7 @@ try {
         }
         if ([string]::IsNullOrWhiteSpace($base)) { $base = 'extracted' }
         $destination = Join-Path $parent $base
-        $output = & $cli x $Path -o $destination 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) { throw $output.Trim() }
+        Invoke-ExtractWithPrompt -Archive $Path -Destination $destination
     } elseif ($Action -eq 'Compress7z' -or $Action -eq 'CompressZip') {
         $is7z = $Action -eq 'Compress7z'
         $extension = if ($is7z) { '.7z' } else { '.zip' }
