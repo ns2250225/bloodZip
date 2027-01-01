@@ -127,8 +127,7 @@ jobs:
           BLOODZIP_GUI_SELFTEST=1 \
             "$PWD/dist/bloodzip-gui-linux-x64" "$PWD/dist/bloodzip-linux-x64" "$tmp"
 
-      - name: Try headless Vulkan rendering
-        continue-on-error: true
+      - name: Run headless Vulkan rendering
         run: |
           icd=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -n 1 || true)
           if [ -n "$icd" ]; then export VK_ICD_FILENAMES="$icd"; fi

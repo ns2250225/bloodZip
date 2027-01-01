@@ -128,6 +128,7 @@ buttons start below it, and the system menu bar items are 编辑/视图/窗口. 
 app's own Metal offscreen renderer because the automation helper lacks Screen Recording permission.
 
 The GitHub Actions Linux job compiles the same GUI source against the real Wayland/X11 and
-wgpu-native host, runs the operation selftest, and attempts a headless Vulkan render with the
-runner's software Vulkan ICD (recorded in the workflow log; the render step is best-effort because
-hosted runners do not guarantee a GPU driver).
+wgpu-native host, runs the operation selftest, and renders a 1120×720 view offscreen at 2x
+(2240×1440 PNG) through wgpu-native Vulkan with the runner's software ICD (Mesa lavapipe). The
+render step is required by the workflow. It validates the Linux GPU/UI host, but not interactive
+window management or desktop context-menu integration in a Linux desktop session.

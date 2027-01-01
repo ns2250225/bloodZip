@@ -9,7 +9,7 @@ this repository was originally developed on an Apple silicon Mac.
 | Job | Runner | Toolchain and result |
 |---|---|---|
 | `macos` | `macos-15` (Apple Silicon) | Downloads Blood 0.0.30, installs Homebrew LLVM, runs `scripts/build-macos.sh` and `scripts/build-macos-services.sh`, tests the CLI/GUI and uploads the two universal app zips. |
-| `linux` | `ubuntu-24.04` | Installs Clang 19, lld 19 and the Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig/Vulkan headers, downloads Blood 0.0.30 and wgpu-native v29.0.1.1, then natively builds the GUI and CLI, runs the selftest and packages `BloodZip-linux-x64.tar.gz`. |
+| `linux` | `ubuntu-24.04` | Installs Clang 19, lld 19 and the Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig/Vulkan headers, downloads Blood 0.0.30 and wgpu-native v29.0.1.1, then natively builds the GUI and CLI, runs the selftest, produces an offscreen Vulkan render and packages `BloodZip-linux-x64.tar.gz`. |
 | `windows` | `ubuntu-24.04` | Installs Blood 0.0.30, Zig 0.17.1 and the pinned blood-zig adapter, cross-compiles Windows x64 CLI and GUI, validates the PE headers and packages `BloodZip-windows-x64.zip`. |
 | `release` | `ubuntu-24.04` | Waits for all three builds, writes `SHA256SUMS` and publishes a versioned Release for `v*` tags or updates the rolling `continuous` pre-release for pushes to `main`. |
 

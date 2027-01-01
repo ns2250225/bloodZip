@@ -127,7 +127,8 @@ Structural results from `scripts/verify-artifacts.sh`:
   not executed on this macOS host. Windows classic verbs are single-selection and appear under
   "Show more options" on Windows 11.
 - Linux: the GitHub Actions job installs the Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig
-  headers and wgpu-native v29, builds the GUI and runs its operation selftest; the local macOS
+  headers and wgpu-native v29, builds the GUI, runs its operation selftest and renders the main
+  view offscreen through wgpu-native Vulkan + Mesa lavapipe (2240×1440 PNG); the local macOS
   cross-build still produces only a headless-only Linux GUI and therefore does not package it.
   The shared POSIX context helper passed extract-here, extract-to-folder, compress-to-7z and
   compress-to-zip tests using the BloodZip CLI. Linux file-manager menus were not loaded in a

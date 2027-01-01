@@ -35,7 +35,7 @@
 | bloodZip | 0.1.0，Blood 0.0.30，arm64 release 构建 |
 | 7-Zip | 官方 26.07（arm64 命令行 `7zz`），仅作测试对照 |
 
-**语料**：`docs/*.md`（不含基准报告本身）、`bloodzip/` 源码，以及确定性生成的两个 2 MiB 二进制文件（不可压缩随机数据和 4 KiB 重复块数据）。共 **304 个文件、11.88 MiB（12,453,577 字节）**。级别 6、7z 固实归档；先预热一次，再计时三次并取中位数；系统页缓存为热缓存。
+**语料**：`docs/*.md`（不含基准报告本身）、`bloodzip/` 源码，以及确定性生成的两个 2 MiB 二进制文件（不可压缩随机数据和 4 KiB 重复块数据）。共 **304 个文件、11.88 MiB（12,453,836 字节）**。级别 6、7z 固实归档；先预热一次，再计时三次并取中位数；系统页缓存为热缓存。
 
 ### 同参数单线程
 
@@ -43,10 +43,10 @@
 
 | 工具 | 压缩中位数 | 压缩速度 | 归档大小 | 压缩后 / 原始 | 解压中位数 | 解压速度 |
 |---|---:|---:|---:|---:|---:|---:|
-| **bloodZip 0.1.0** | **1.89 s** | **6.28 MiB/s** | 3.44 MiB | 28.96% | 0.128 s | 92.6 MiB/s |
-| 7-Zip 26.07（同参数单线程） | 1.91 s | 6.23 MiB/s | 3.40 MiB | 28.64% | 0.095 s | 125.0 MiB/s |
+| **bloodZip 0.1.0** | **2.07 s** | **5.73 MiB/s** | 3.44 MiB | 28.96% | 0.118 s | 101.0 MiB/s |
+| 7-Zip 26.07（同参数单线程） | 2.08 s | 5.71 MiB/s | 3.40 MiB | 28.64% | 0.080 s | 147.9 MiB/s |
 
-**结果解读**：在相同参数下，bloodZip 的压缩时间与 7-Zip 基本持平（1.89 s 对 1.91 s），归档体积约多 **1.1%**；解压约为 0.128 s 对 0.095 s，速度约为 7-Zip 的 74%。这说明其纯 Blood 的 LZMA2 编码器在压缩吞吐上已接近原版实现，但解码和体积仍有差距。
+**结果解读**：在相同参数下，bloodZip 的压缩时间与 7-Zip 基本持平（2.07 s 对 2.08 s），归档体积约多 **1.1%**；解压约为 0.118 s 对 0.080 s，速度约为 7-Zip 的 68%。这说明其纯 Blood 的 LZMA2 编码器在压缩吞吐上已接近原版实现，但解码和体积仍有差距。
 
 ### 级别 6 默认设置
 
@@ -54,8 +54,8 @@
 
 | 工具 | 压缩中位数 | 压缩速度 | 归档大小 | 压缩后 / 原始 | 解压中位数 | 解压速度 |
 |---|---:|---:|---:|---:|---:|---:|
-| **bloodZip 0.1.0** | **1.89 s** | **6.28 MiB/s** | 3.44 MiB | 28.96% | 0.128 s | 92.6 MiB/s |
-| 7-Zip 26.07（级别 6 默认设置） | 0.98 s | 12.06 MiB/s | 3.42 MiB | 28.83% | 0.094 s | 126.1 MiB/s |
+| **bloodZip 0.1.0** | **2.07 s** | **5.73 MiB/s** | 3.44 MiB | 28.96% | 0.118 s | 101.0 MiB/s |
+| 7-Zip 26.07（级别 6 默认设置） | 0.98 s | 12.08 MiB/s | 3.42 MiB | 28.83% | 0.082 s | 144.1 MiB/s |
 
 在开箱默认设置下，7-Zip 的压缩速度约为 bloodZip 的 **2 倍**，主要来自多线程；两者的归档大小接近。解压方面 7-Zip 仍然更快。**bloodZip 当前不声称在性能或功能上超过 7-Zip。**
 
@@ -226,11 +226,11 @@ Linux 与 Windows 的构建步骤见工作流；也可以直接运行 `scripts/c
 
 ## 验证
 
-- **CLI 回归**：37 项通过，覆盖 7z 0/6 级、Copy/LZMA/LZMA2/Deflate、8 种 BCJ、Delta、ZIP/TAR/XZ/gzip、官方 7-Zip 互操作、损坏归档、路径穿越和符号链接安全。
+- **CLI 回归**：本机完整 37 项通过，覆盖 7z 0/6 级、Copy/LZMA/LZMA2/Deflate、8 种 BCJ、Delta、ZIP/TAR/XZ/gzip、官方 7-Zip 互操作、损坏归档、路径穿越和符号链接安全。GitHub Actions 的 macOS/Linux job 运行同一脚本的 28 项：其中 9 项 BCJ/Delta 解码测试以 Windows 交叉产物作为测试夹具，只在构建了该产物的本机工作区执行，CI 中自动跳过；另有 11 项 Blood 原生测试在 CI 中通过。
 - **Blood 原生测试**：11 项通过。
 - **GUI 操作自测**：通过 GUI 状态机实际创建 7z/ZIP/TAR/XZ/gzip、解压、CRC 测试、内容比对、新建/重命名/删除文件夹。
 - **GUI 真实窗口**：macOS 实窗确认标题栏安全区和中文菜单无重叠；Finder Services 五个动作经 `NSPerformService` 实际触发。
-- **渲染**：macOS arm64/x86-64 的离屏 Metal 渲染通过；截图位于 [docs/screenshots/](docs/screenshots/)。
+- **渲染**：macOS arm64/x86-64 的离屏 Metal 渲染通过；GitHub Actions 的 Linux job 也用 wgpu-native Vulkan 和 Mesa lavapipe 通过了主界面离屏渲染（2240×1440 PNG）。macOS 截图位于 [docs/screenshots/](docs/screenshots/)。
 - **性能**：见[性能对比](#与官方-7-zip-的性能对比)，复现脚本为 [scripts/benchmark.py](scripts/benchmark.py)。
 
 ## 已知限制
@@ -238,7 +238,7 @@ Linux 与 Windows 的构建步骤见工作流；也可以直接运行 `scripts/c
 - **归档引擎**：不支持加密、BCJ2 写入/读取、PPMd、RAR、CAB、ISO、NSIS、UDF、WIM、分卷、恢复记录、归档内更新/删除；对未知编码器报错而不是猜测解码。
 - **GUI**：没有拖放、复制/移动、收藏、多窗口/标签、列宽调整/排序、Ctrl/Cmd 点击多选、窗口内右键弹出菜单；GUI 为同步执行，压缩/解压大目录时窗口会暂时无响应。
 - **语言**：GUI 固定为简体中文，没有语言切换；CLI 输出和错误信息仍为英文。
-- **平台验证**：macOS 已实窗运行；Windows GUI/CLI 已交叉编译并打包，但尚未在 Windows 实机交互验证；Linux GUI 在 GitHub Actions 的 Ubuntu 环境中编译并执行操作级自测，桌面环境差异可能导致运行问题。
+- **平台验证**：macOS 已实窗运行；Windows GUI/CLI 已交叉编译并打包，但尚未在 Windows 实机交互验证；Linux GUI 在 GitHub Actions 的 Ubuntu 环境中编译、执行操作级自测并通过离屏 Vulkan 渲染，但尚未在交互式 Linux 桌面中验证窗口交互和右键菜单。
 - **macOS 签名**：应用为 ad-hoc 签名，未公证；Finder 第三方动作位于 Services/快速操作而不是顶层 Finder 菜单。
 - **Windows/Linux 右键**：Windows 经典动词是单选的，Windows 11 位于“显示更多选项”；Linux 菜单按 Nautilus/Dolphin/Nemo 分别提供，未在完整 Linux 桌面会话中做过实机点击验证。
 - **安全与元数据**：解压不会恢复权限位、时间戳、属主或 xattr；归档内容整体驻留内存（7z 读取上限约 1 GiB 输入、10 万成员、约 4 GiB 解码输出）。
