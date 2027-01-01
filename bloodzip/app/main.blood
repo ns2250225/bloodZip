@@ -1,0 +1,758 @@
+/// BloodZip command-line application.
+///
+/// A native Blood archiver with a self-contained 7z reader/writer and adapters for Blood's
+/// ZIP, TAR, XZ and gzip libraries. All archive bytes are held in memory; see README.md.
+namespace bloodzip
+
+priv const VERSION: str = "0.1.0"
+priv const MAX_ARCHIVE_BYTES: u64 = 1_073_741_824u64
+
+@derive(Eq, Show, Copy)
+pub enum CliError {
+    Usage
+    UnknownCommand
+    UnsupportedFormat
+    InvalidArguments
+    ArchiveError
+    UnsupportedArchive
+    InvalidPath
+    OutputExists
+    NotSingleFile
+}
+
+priv struct Args {
+    command: str
+    archive: str
+    format: str
+    operands: Vec<str>
+    level: u64
+    output: str
+    overwrite: bool
+    json: bool
+}
+
+priv fn Args.new() -> Args {
+    Args {
+        command: "",
+        archive: "",
+        format: "",
+        operands: Vec.new<str>(),
+        level: 6u64,
+        output: "",
+        overwrite: false,
+        json: false,
+    }
+}
+
+/// One machine-readable list row emitted by `bloodzip l ARCHIVE --json`.
+@derive(std.Json)
+pub struct ListEntry {
+    pub name: str
+    pub size: u64
+    pub is_dir: bool
+    pub crc: u32
+}
+
+priv fn print_help() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("BloodZip $VERSION - native Blood archiver (7z, zip, tar, xz, gzip)")
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("Usage:")
+    std.sys.Stdio.eprintln("  bloodzip a ARCHIVE FILE...        create an archive (new file)")
+    std.sys.Stdio.eprintln("  bloodzip x ARCHIVE [-o DIR]       extract preserving paths")
+    std.sys.Stdio.eprintln("  bloodzip e ARCHIVE [-o DIR]       extract without directory names")
+    std.sys.Stdio.eprintln("  bloodzip l ARCHIVE                list members")
+    std.sys.Stdio.eprintln("  bloodzip t ARCHIVE                decode and verify CRCs")
+    std.sys.Stdio.eprintln("  bloodzip i                       show supported formats")
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("Options:")
+    std.sys.Stdio.eprintln("  -tFORMAT, --format=FORMAT        7z, zip, tar, xz, gzip (inferred by default)")
+    std.sys.Stdio.eprintln("  -mx=0..9                          compression level (default 6; mx=0 stores)")
+    std.sys.Stdio.eprintln("  -oDIR, --output=DIR               extraction directory (default .)")
+    std.sys.Stdio.eprintln("  -y, --yes                         overwrite existing files")
+    std.sys.Stdio.eprintln("  -mhc=off                          accepted compatibility switch (plain headers)")
+    std.sys.Stdio.eprintln("  --help, --version")
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("Notes: creation makes a new archive; adding to an existing archive is not supported.")
+    std.sys.Stdio.eprintln("7z writing uses LZMA2 (or Copy at -mx=0), one solid folder, and plain headers.")
+    std.sys.Stdio.eprintln("Reading 7z supports plain/compressed headers and Copy/LZMA/LZMA2/Deflate folders.")
+}
+
+priv fn normalize_command(s: str) -> str fails { CliError } {
+    if s == "a" || s == "add" { return "a" }
+    if s == "x" || s == "extract" { return "x" }
+    if s == "e" { return "e" }
+    if s == "l" || s == "list" { return "l" }
+    if s == "t" || s == "test" { return "t" }
+    if s == "i" || s == "info" { return "i" }
+    if s == "help" || s == "--help" || s == "-h" { return "help" }
+    if s == "version" || s == "--version" || s == "-V" { return "version" }
+    fail CliError.UnknownCommand
+}
+
+priv fn parse_args(raw: Vec<str>) -> Args needs { std.sys.Stdio } fails { CliError } {
+    if raw.is_empty() {
+        print_help()
+        fail CliError.Usage
+    }
+    let a = Args.new()
+    a.command = normalize_command(raw[0])?
+    let i = 1u64
+    while i < raw.len() {
+        let arg = raw[i]
+        if arg == "--help" || arg == "-h" {
+            a.command = "help"
+            i += 1u64
+            continue
+        }
+        if arg == "--version" || arg == "-V" {
+            a.command = "version"
+            i += 1u64
+            continue
+        }
+        if arg == "-y" || arg == "--yes" {
+            a.overwrite = true
+            i += 1u64
+            continue
+        }
+        if arg == "-mhc=off" {
+            i += 1u64
+            continue
+        }
+        if arg == "--json" {
+            a.json = true
+            i += 1u64
+            continue
+        }
+        if arg == "-t" || arg == "--format" {
+            if i + 1u64 >= raw.len() {
+                std.sys.Stdio.eprintln("bloodzip: missing FORMAT after $arg")
+                fail CliError.Usage
+            }
+            a.format = raw[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if arg.starts_with("--format=") {
+            a.format = arg[9u64..].clone()
+        } else if arg.starts_with("-t") && arg.len() > 2u64 {
+            a.format = arg[2u64..].clone()
+        } else if arg == "-o" || arg == "--output" {
+            if i + 1u64 >= raw.len() {
+                std.sys.Stdio.eprintln("bloodzip: missing DIR after $arg")
+                fail CliError.Usage
+            }
+            a.output = raw[i + 1u64].clone()
+            i += 2u64
+            continue
+        } else if arg.starts_with("--output=") {
+            a.output = arg[9u64..].clone()
+        } else if arg.starts_with("-o") && arg.len() > 2u64 {
+            a.output = arg[2u64..].clone()
+        } else if arg.starts_with("-mx=") || arg.starts_with("--level=") {
+            let start = if arg.starts_with("-mx=") { 4u64 } else { 8u64 }
+            let parsed = std.num.parse_u64(arg[start..]) catch {
+                _ => { std.sys.Stdio.eprintln("bloodzip: bad compression level: $arg"); fail CliError.Usage }
+            }
+            if parsed > 9u64 {
+                std.sys.Stdio.eprintln("bloodzip: compression level must be 0..9")
+                fail CliError.Usage
+            }
+            a.level = parsed
+        } else if arg.starts_with("-") && arg.len() > 1u64 {
+            std.sys.Stdio.eprintln("bloodzip: unknown option $arg")
+            fail CliError.Usage
+        } else {
+            if a.archive.is_empty() {
+                a.archive = arg.clone()
+            } else {
+                a.operands.push(arg.clone())
+            }
+        }
+        i += 1u64
+    }
+    a
+}
+
+priv fn normalize_format(s: str) -> str fails { CliError } {
+    if s == "7z" || s == "7zip" { return "7z" }
+    if s == "zip" { return "zip" }
+    if s == "tar" { return "tar" }
+    if s == "xz" { return "xz" }
+    if s == "gz" || s == "gzip" || s == "tgz" || s == "tgzip" { return "gzip" }
+    fail CliError.UnsupportedFormat
+}
+
+priv fn infer_format(path: str) -> str fails { CliError } {
+    if path.ends_with(".tar.gz") || path.ends_with(".tgz") { return "gzip" }
+    if path.ends_with(".gz") { return "gzip" }
+    if path.ends_with(".tar.xz") || path.ends_with(".txz") { return "xz" }
+    if path.ends_with(".xz") { return "xz" }
+    if path.ends_with(".7z") || path.ends_with(".7zip") { return "7z" }
+    if path.ends_with(".zip") { return "zip" }
+    if path.ends_with(".tar") { return "tar" }
+    fail CliError.UnsupportedFormat
+}
+
+priv fn choose_format(a: Args) -> str fails { CliError } {
+    if !a.format.is_empty() { return normalize_format(a.format)? }
+    infer_format(a.archive)?
+}
+
+priv fn base_name(path: str) -> str {
+    let end = path.len()
+    while end > 0u64 && (path.byte(end - 1u64) == 0x2fu8 || path.byte(end - 1u64) == 0x5cu8) {
+        end -= 1u64
+    }
+    let start = end
+    while start > 0u64 && path.byte(start - 1u64) != 0x2fu8 && path.byte(start - 1u64) != 0x5cu8 {
+        start -= 1u64
+    }
+    path[start..end]
+}
+
+priv fn archive_child(parent: str, leaf: str) -> str {
+    let out = parent.clone()
+    out.push("/")
+    out.push(leaf)
+    out
+}
+
+priv fn sanitize_name(name: str) -> str needs { std.sys.Stdio } fails { CliError } {
+    let out = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == 0x5cu8 { out.push_byte(0x2fu8) } else { out.push_byte(b) }
+    }
+    let normalized = out.to_str() catch { std.Malformed { .. } => fail CliError.InvalidPath }
+    let end = normalized.len()
+    while end > 0u64 && normalized.byte(end - 1u64) == 0x2fu8 { end -= 1u64 }
+    let trimmed = normalized[0u64..end]
+    if !sevenz.valid_name(trimmed) {
+        std.sys.Stdio.eprintln("bloodzip: refusing unsafe member path: $name")
+        fail CliError.InvalidPath
+    }
+    trimmed.clone()
+}
+
+priv fn read_checked(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+    let st = std.sys.Fs.lstat(path)?
+    match st.kind {
+        .Dir => fail CliError.Usage,
+        .File => std.sys.Fs.read(path)?,
+        .Symlink => { std.sys.Stdio.eprintln("bloodzip: symlinks are not supported: $path"); fail CliError.UnsupportedArchive },
+        .Other => fail CliError.UnsupportedArchive,
+    }
+}
+
+priv fn collect_path(path: str, arc_name: str, mut out: Vec<sevenz.Source>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+    let st = std.sys.Fs.lstat(path)?
+    match st.kind {
+        .File => {
+            let data = std.sys.Fs.read(path)?
+            out.push(sevenz.Source.file(arc_name, data, st.modified.ns))
+        }
+        .Dir => {
+            out.push(sevenz.Source.dir(arc_name, st.modified.ns))
+            let children = std.sys.Fs.list(path)?
+            for k in 0..children.len() {
+                let child_path = std.path.join(path, children[k].name)
+                let child_arc = archive_child(arc_name, children[k].name)
+                match children[k].kind {
+                    .Dir => collect_path(child_path, child_arc, mut out)?,
+                    .File => collect_path(child_path, child_arc, mut out)?,
+                    .Symlink => {
+                        std.sys.Stdio.eprintln("bloodzip: symlinks are not supported: $child_path")
+                        fail CliError.UnsupportedArchive
+                    }
+                    .Other => fail CliError.UnsupportedArchive,
+                }
+            }
+        }
+        .Symlink => {
+            std.sys.Stdio.eprintln("bloodzip: symlinks are not supported: $path")
+            fail CliError.UnsupportedArchive
+        }
+        .Other => fail CliError.UnsupportedArchive,
+    }
+}
+
+priv fn collect_input(path: str, mut out: Vec<sevenz.Source>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+    let name = base_name(path).clone()
+    if name.is_empty() || name == "." || name == ".." {
+        std.sys.Stdio.eprintln("bloodzip: input path needs a named basename: $path")
+        fail CliError.InvalidPath
+    }
+    collect_path(path, name, mut out)?
+}
+
+priv fn validate_sources(sources: Vec<sevenz.Source>) needs { std.sys.Stdio } fails { CliError } {
+    for i in 0..sources.len() {
+        if !sevenz.valid_name(sources[i].name) {
+            std.sys.Stdio.eprintln("bloodzip: invalid archive name: ${sources[i].name}")
+            fail CliError.InvalidPath
+        }
+        for j in 0..i {
+            if sources[i].name == sources[j].name {
+                std.sys.Stdio.eprintln("bloodzip: duplicate archive name: ${sources[i].name}")
+                fail CliError.ArchiveError
+            }
+        }
+    }
+}
+
+priv fn create_zip(sources: Vec<sevenz.Source>, level: u64) -> Vec<u8> needs { std.sys.Stdio } fails { CliError } {
+    let arc = zip.Archive.new()
+    let method: zip.Method = if level == 0u64 { .Stored } else { .Deflated }
+    for i in 0..sources.len() {
+        if sources[i].is_dir {
+            let dirname = sources[i].name.clone()
+            dirname.push("/")
+            zip.Archive.put(mut arc, dirname, [], .Stored) catch {
+                e => { std.sys.Stdio.eprintln("zip: ${std.text.show(e)}"); fail CliError.ArchiveError }
+            }
+        } else {
+            zip.Archive.put(mut arc, sources[i].name, sources[i].data, method) catch {
+                e => { std.sys.Stdio.eprintln("zip: ${std.text.show(e)}"); fail CliError.ArchiveError }
+            }
+        }
+    }
+    zip.Archive.to_bytes(arc)
+}
+
+priv fn create_tar(sources: Vec<sevenz.Source>) -> Vec<u8> needs { std.sys.Stdio } fails { CliError } {
+    let out = Vec.new<u8>()
+    let w = tar.Writer.new()
+    for i in 0..sources.len() {
+        let h = if sources[i].is_dir {
+            tar.Header.dir(sources[i].name)
+        } else {
+            tar.Header.file(sources[i].name, sources[i].data.len())
+        }
+        if sources[i].mtime_ns > 0i64 {
+            h.mtime = sources[i].mtime_ns / 1_000_000_000i64
+        }
+        tar.Writer.write_entry(mut w, h, sources[i].data, mut out) catch {
+            e => { std.sys.Stdio.eprintln("tar: ${std.text.show(e)}"); fail CliError.ArchiveError }
+        }
+    }
+    tar.Writer.finish(move w, mut out) catch {
+        e => { std.sys.Stdio.eprintln("tar: ${std.text.show(e)}"); fail CliError.ArchiveError }
+    }
+    out
+}
+
+priv fn one_regular_source(sources: Vec<sevenz.Source>) -> (str, Vec<u8>) fails { CliError } {
+    if sources.len() != 1u64 || sources[0].is_dir { fail CliError.NotSingleFile }
+    (sources[0].name.clone(), sources[0].data.view_of().to_vec())
+}
+
+priv fn create_single(format: str, sources: Vec<sevenz.Source>, level: u64) -> Vec<u8> needs { std.sys.Stdio } fails { CliError } {
+    let (_, data) = one_regular_source(sources)?
+    if format == "gzip" {
+        return std.compress.gzip.compress_level(data, level.to_u8())
+    }
+    if format == "xz" {
+        let lz = xz.preset(level) catch {
+            _ => { std.sys.Stdio.eprintln("xz: invalid preset $level"); fail CliError.ArchiveError }
+        }
+        let opts = xz.EncodeOptions { lzma: lz }
+        return xz.compress_with(data, opts) catch {
+            e => { std.sys.Stdio.eprintln("xz: ${std.text.show(e)}"); fail CliError.ArchiveError }
+        }
+    }
+    fail CliError.UnsupportedFormat
+}
+
+priv fn do_create(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+    if a.operands.is_empty() {
+        std.sys.Stdio.eprintln("bloodzip: add needs at least one input path")
+        fail CliError.Usage
+    }
+    if format == "xz" || format == "gzip" {
+        if a.operands.len() != 1u64 {
+            std.sys.Stdio.eprintln("bloodzip: $format creation accepts exactly one regular file")
+            fail CliError.NotSingleFile
+        }
+    }
+    let sources = Vec.new<sevenz.Source>()
+    for i in 0..a.operands.len() {
+        if (format == "xz" || format == "gzip") && base_name(a.operands[i]) != a.operands[i] {
+            // A single-stream archive has no member-name table; still allow nested input paths.
+        }
+        collect_input(a.operands[i], mut sources)?
+    }
+    validate_sources(sources)?
+    let bytes = if format == "7z" {
+        sevenz.create(sources, a.level) catch {
+            e => { std.sys.Stdio.eprintln("7z: ${std.text.show(e)}"); fail CliError.ArchiveError }
+        }
+    } else if format == "zip" {
+        create_zip(sources, a.level)?
+    } else if format == "tar" {
+        create_tar(sources)?
+    } else if format == "xz" || format == "gzip" {
+        create_single(format, sources, a.level)?
+    } else {
+        fail CliError.UnsupportedFormat
+    }
+    if std.sys.Fs.exists(a.archive)? && !a.overwrite {
+        std.sys.Stdio.eprintln("bloodzip: output already exists (use -y to replace): ${a.archive}")
+        fail CliError.OutputExists
+    }
+    std.sys.Fs.write_atomic(a.archive, bytes)?
+    std.sys.Stdio.write_out("Created ${a.archive} (${bytes.len()} bytes, $format)\n")?
+    std.sys.Stdio.write_out("Members: ${sources.len()}\n")?
+    0u8
+}
+
+priv fn zip_read_options() -> zip.Options {
+    zip.Options {
+        max_entries: 100_000u64,
+        max_archive_bytes: MAX_ARCHIVE_BYTES,
+        max_entry_bytes: MAX_ARCHIVE_BYTES,
+        max_inflated_bytes: MAX_ARCHIVE_BYTES,
+        max_inflate_bytes: MAX_ARCHIVE_BYTES,
+        validate_paths: true,
+    }
+}
+
+priv fn read_zip(data: [u8]) -> Vec<sevenz.Entry> needs { std.sys.Stdio } fails { CliError } {
+    let opts = zip_read_options()
+    let arc = zip.Archive.from_bytes_with(data, opts) catch {
+        e => { std.sys.Stdio.eprintln("zip: ${std.text.show(e)}"); fail CliError.ArchiveError }
+    }
+    let zentries = zip.Archive.entries(arc)
+    let entries = Vec.new<sevenz.Entry>()
+    for i in 0..zentries.len() {
+        let raw = zentries[i].path.clone()
+        let is_dir = raw.ends_with("/")
+        let decoded = if is_dir {
+            Vec.new<u8>()
+        } else {
+            zip.Archive.bytes_at(arc, i, opts) catch {
+                e => { std.sys.Stdio.eprintln("zip: ${std.text.show(e)}"); fail CliError.ArchiveError }
+            }
+        }
+        entries.push(sevenz.Entry {
+            name: sanitize_name(raw)?,
+            data: decoded,
+            is_dir,
+            mtime_ns: -1i64,
+            crc32: zentries[i].crc32,
+        })
+    }
+    entries
+}
+
+priv fn read_tar(data: [u8]) -> Vec<sevenz.Entry> needs { std.sys.Stdio } fails { CliError } {
+    let r = tar.Reader.new()
+    tar.Reader.push(mut r, data)
+    tar.Reader.finish(mut r)
+    let entries = Vec.new<sevenz.Entry>()
+    let current = Vec.new<u8>()
+    let name = ""
+    let is_dir = false
+    let mtime_ns = -1i64
+    let active = false
+    while true {
+        let step = tar.Reader.next(mut r) catch {
+            e => { std.sys.Stdio.eprintln("tar: ${std.text.show(e)}"); fail CliError.ArchiveError }
+        }
+        match step {
+            .Entry { header } => {
+                name = sanitize_name(header.path)?
+                match header.kind {
+                    .Directory => is_dir = true,
+                    .Regular => is_dir = false,
+                    .Symlink => {
+                        std.sys.Stdio.eprintln("tar: symbolic links are not supported")
+                        fail CliError.UnsupportedArchive
+                    }
+                    .Hardlink => {
+                        std.sys.Stdio.eprintln("tar: hard links are not supported")
+                        fail CliError.UnsupportedArchive
+                    }
+                }
+                if header.mtime > 0i64 && header.mtime < 9_000_000_000i64 {
+                    mtime_ns = header.mtime * 1_000_000_000i64 + header.mtime_nsec.to_i64()
+                } else {
+                    mtime_ns = -1i64
+                }
+                current.clear()
+                active = true
+            }
+            .Data { at, len } => {
+                let buf = tar.Reader.buffer(r)
+                current.push_bytes(buf[at..at + len])
+            }
+            .EntryEnd => {
+                if !active { fail CliError.ArchiveError }
+                entries.push(sevenz.Entry {
+                    name: name.clone(),
+                    data: current.view_of().to_vec(),
+                    is_dir,
+                    mtime_ns,
+                    crc32: std.hash.crc32(current.view_of()),
+                })
+                current.clear()
+                active = false
+            }
+            .End => break,
+            .NeedMore => fail CliError.ArchiveError,
+        }
+    }
+    tar.Reader.expect_end(mut r) catch {
+        e => { std.sys.Stdio.eprintln("tar: ${std.text.show(e)}"); fail CliError.ArchiveError }
+    }
+    entries
+}
+
+priv fn single_output_name(archive: str, format: str) -> str {
+    let name = base_name(archive).clone()
+    if format == "gzip" {
+        if name.ends_with(".tgz") {
+            let stem = name[0u64..name.len() - 4u64].clone()
+            stem.push(".tar")
+            return stem
+        }
+        if name.ends_with(".gz") && name.len() > 3u64 { return name[0u64..name.len() - 3u64].clone() }
+    } else if format == "xz" {
+        if name.ends_with(".txz") {
+            let stem = name[0u64..name.len() - 4u64].clone()
+            stem.push(".tar")
+            return stem
+        }
+        if name.ends_with(".xz") && name.len() > 3u64 { return name[0u64..name.len() - 3u64].clone() }
+    }
+    if name.is_empty() { "output" } else { name }
+}
+
+priv fn read_single(format: str, data: [u8], archive: str) -> Vec<sevenz.Entry> needs { std.sys.Stdio } fails { CliError } {
+    let decoded = if format == "gzip" {
+        std.compress.gzip.decompress(data, MAX_ARCHIVE_BYTES) catch {
+            e => { std.sys.Stdio.eprintln("gzip: ${std.text.show(e)}"); fail CliError.ArchiveError }
+        }
+    } else if format == "xz" {
+        xz.decompress(data, MAX_ARCHIVE_BYTES) catch {
+            e => { std.sys.Stdio.eprintln("xz: ${std.text.show(e)}"); fail CliError.ArchiveError }
+        }
+    } else {
+        fail CliError.UnsupportedFormat
+    }
+    let entries = Vec.new<sevenz.Entry>()
+    entries.push(sevenz.Entry {
+        name: single_output_name(archive, format),
+        crc32: std.hash.crc32(decoded),
+        data: decoded,
+        is_dir: false,
+        mtime_ns: -1i64,
+    })
+    entries
+}
+
+priv fn load_entries(a: Args, format: str) -> Vec<sevenz.Entry> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+    let data = read_checked(a.archive)?
+    if data.len() > MAX_ARCHIVE_BYTES {
+        std.sys.Stdio.eprintln("bloodzip: archive exceeds the 1 GiB in-memory limit")
+        fail CliError.ArchiveError
+    }
+    if format == "7z" {
+        let arc = sevenz.from_bytes(data) catch {
+            e => { std.sys.Stdio.eprintln("7z: ${std.text.show(e)}"); fail CliError.ArchiveError }
+        }
+        return sevenz.Archive.into_entries(arc)
+    }
+    if format == "zip" { return read_zip(data)? }
+    if format == "tar" { return read_tar(data)? }
+    if format == "xz" || format == "gzip" { return read_single(format, data, a.archive)? }
+    fail CliError.UnsupportedFormat
+}
+
+priv fn summarize(entries: [sevenz.Entry]) -> (u64, u64, u64) {
+    let files = 0u64
+    let dirs = 0u64
+    let total = 0u64
+    for i in 0..entries.len() {
+        if entries[i].is_dir {
+            dirs += 1u64
+        } else {
+            files += 1u64
+            total += entries[i].data.len()
+        }
+    }
+    (files, dirs, total)
+}
+
+priv fn do_list(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+    if !a.operands.is_empty() { fail CliError.InvalidArguments }
+    let entries = load_entries(a, format)?
+    if a.json {
+        let rows = Vec.new<ListEntry>()
+        for i in 0..entries.len() {
+            rows.push(ListEntry {
+                name: entries[i].name.clone(),
+                size: entries[i].data.len(),
+                is_dir: entries[i].is_dir,
+                crc: entries[i].crc32,
+            })
+        }
+        std.sys.Stdio.write_out(std.json.encode(rows))?
+        std.sys.Stdio.write_out("\n")?
+        return 0u8
+    }
+    std.sys.Stdio.write_out("      Size  Type  Name\n")?
+    for i in 0..entries.len() {
+        let kind = if entries[i].is_dir { "dir " } else { "file" }
+        std.sys.Stdio.write_out("${entries[i].data.len()}  $kind  ${entries[i].name}\n")?
+    }
+    let (files, dirs, total) = summarize(entries)
+    std.sys.Stdio.write_out("Files: $files  Folders: $dirs  Uncompressed: $total  Format: $format\n")?
+    0u8
+}
+
+priv fn do_test(a: Args, format: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+    if !a.operands.is_empty() { fail CliError.InvalidArguments }
+    let entries = load_entries(a, format)?
+    let (files, dirs, total) = summarize(entries)
+    std.sys.Stdio.write_out("Everything is Ok\n")?
+    std.sys.Stdio.write_out("Files: $files  Folders: $dirs  Size: $total  Format: $format\n")?
+    0u8
+}
+
+priv fn enter_dir(base: str, segment: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+    let path = std.path.join(base, segment)
+    if std.sys.Fs.exists(path)? {
+        let st = std.sys.Fs.lstat(path)?
+        match st.kind {
+            .Dir => {}
+            .Symlink => {
+                std.sys.Stdio.eprintln("bloodzip: refusing to extract through a symlink: $path")
+                fail CliError.InvalidPath
+            }
+            .File => {
+                std.sys.Stdio.eprintln("bloodzip: path component is a file: $path")
+                fail CliError.OutputExists
+            }
+            .Other => {
+                std.sys.Stdio.eprintln("bloodzip: path component is not a directory: $path")
+                fail CliError.OutputExists
+            }
+        }
+    } else {
+        std.sys.Fs.make_dir_all(path)?
+    }
+    path
+}
+
+priv fn extract_entries(entries: [sevenz.Entry], dest: str, flatten: bool, overwrite: bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+    std.sys.Fs.make_dir_all(dest)?
+    let files = 0u64
+    let dirs = 0u64
+    for i in 0..entries.len() {
+        let clean = sanitize_name(entries[i].name)?
+        if flatten && entries[i].is_dir { continue }
+        let target = if flatten { base_name(clean).clone() } else { clean }
+        let parts = target.split("/")
+        if parts.len() == 0u64 { fail CliError.InvalidPath }
+        let current = dest.clone()
+        let dir_count = if entries[i].is_dir { parts.len() } else { parts.len() - 1u64 }
+        for k in 0..dir_count {
+            current = enter_dir(current, parts[k])?
+        }
+        if entries[i].is_dir {
+            dirs += 1u64
+            continue
+        }
+        let outpath = std.path.join(current, parts[parts.len() - 1u64])
+        if std.sys.Fs.exists(outpath)? {
+            if !overwrite {
+                std.sys.Stdio.eprintln("bloodzip: refusing to overwrite existing path (use -y): $outpath")
+                fail CliError.OutputExists
+            }
+            let st = std.sys.Fs.lstat(outpath)?
+            if st.kind is .Dir {
+                std.sys.Stdio.eprintln("bloodzip: cannot replace a directory with a file: $outpath")
+                fail CliError.OutputExists
+            }
+        }
+        std.sys.Fs.write_atomic(outpath, entries[i].data)?
+        files += 1u64
+    }
+    std.sys.Stdio.write_out("Extracted $files files and $dirs folders to $dest\n")?
+}
+
+priv fn do_extract(a: Args, format: str, flatten: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+    let dest = a.output
+    if dest.is_empty() {
+        if a.operands.len() == 1u64 {
+            dest = a.operands[0]
+        } else if a.operands.len() == 0u64 {
+            dest = "."
+        } else {
+            fail CliError.InvalidArguments
+        }
+    } else if !a.operands.is_empty() {
+        fail CliError.InvalidArguments
+    }
+    let entries = load_entries(a, format)?
+    extract_entries(entries, dest, flatten, a.overwrite)?
+    0u8
+}
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, CliError } {
+    let a = parse_args(std.os.args())?
+    if a.command == "help" {
+        print_help()
+        return 0u8
+    }
+    if a.command == "version" {
+        std.sys.Stdio.write_out("BloodZip $VERSION - native Blood, Blood v0.0.30\n")?
+        return 0u8
+    }
+    if a.command == "i" {
+        std.sys.Stdio.write_out("BloodZip $VERSION\nFormats: 7z (native Blood), zip, tar, xz, gzip\n")?
+        return 0u8
+    }
+    let format = choose_format(a)?
+    if a.command == "a" { return do_create(a, format)? }
+    if a.command == "x" { return do_extract(a, format, false)? }
+    if a.command == "e" { return do_extract(a, format, true)? }
+    if a.command == "l" { return do_list(a, format)? }
+    if a.command == "t" { return do_test(a, format)? }
+    fail CliError.UnknownCommand
+}
+
+/// CLI entry point.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    try {
+        run()?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: filesystem or I/O operation failed")
+            1u8
+        }
+        e => {
+            std.sys.Stdio.eprintln("error: ${std.text.show(e)}")
+            1u8
+        }
+    }
+}
+
+test "basename strips host separators and trailing slash" {
+    assert base_name("a/b/c.txt") == "c.txt"
+    assert base_name("a/b/") == "b"
+    assert base_name("C:\\work\\file.bin") == "file.bin"
+}
+
+test "single stream output names strip one suffix" {
+    assert single_output_name("dir/a.txt.xz", "xz") == "a.txt"
+    assert single_output_name("dir/a.tar.gz", "gzip") == "a.tar"
+    assert single_output_name("dir/a.tgz", "gzip") == "a.tar"
+}
+
+test "format inference covers supported extensions" {
+    assert infer_format("x.7z")? == "7z"
+    assert infer_format("x.zip")? == "zip"
+    assert infer_format("x.tar.xz")? == "xz"
+    assert infer_format("x.tar.gz")? == "gzip"
+}

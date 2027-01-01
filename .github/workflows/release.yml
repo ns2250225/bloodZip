@@ -1,0 +1,302 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bloodzip-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: macOS universal (arm64 + x86_64)
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Apple Silicon runner
+        run: test "$(uname -sm)" = "Darwin arm64"
+
+      - name: Install Blood 0.0.30
+        run: sh scripts/ci/install-blood.sh
+
+      - name: Install upstream LLVM
+        run: |
+          brew install llvm
+          cc="$(brew --prefix llvm)/bin/clang"
+          "$cc" --version | head -n 1
+          echo "BLOOD_CC=$cc" >> "$GITHUB_ENV"
+
+      - name: Build universal CLI, GUI and Finder Services
+        run: |
+          ./scripts/build-macos.sh
+          ./scripts/build-macos-services.sh
+
+      - name: Run native, CLI and interop tests
+        run: |
+          ./scripts/test.sh dist/bloodzip-macos-arm64
+          (cd bloodzip && blood test bloodzip)
+
+      - name: Run GUI operation selftest and headless Metal renders
+        run: ./scripts/test-gui.sh
+
+      - name: Package macOS applications
+        run: |
+          rm -f dist/BloodZip-macos-universal.zip dist/BloodZipServices-macos-universal.zip
+          ditto -c -k --sequesterRsrc --keepParent dist/BloodZip.app dist/BloodZip-macos-universal.zip
+          ditto -c -k --sequesterRsrc --keepParent dist/BloodZipServices.app dist/BloodZipServices-macos-universal.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            dist/BloodZip-macos-universal.zip
+            dist/BloodZipServices-macos-universal.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux x86_64 (GUI + CLI)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install compiler and Linux UI development packages
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends \
+            clang-19 lld-19 pkg-config zip unzip xz-utils 7zip \
+            libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libvulkan-dev \
+            fonts-noto-cjk mesa-vulkan-drivers libvulkan1
+          sudo ln -sf /usr/bin/clang-19 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/ld.lld-19 /usr/local/bin/ld.lld
+          clang-19 --version | head -n 1
+          pkg-config --exists freetype2 harfbuzz fontconfig wayland-client xkbcommon xcb xcb-randr
+
+      - name: Install Blood 0.0.30
+        run: sh scripts/ci/install-blood.sh
+
+      - name: Install wgpu-native v29
+        env:
+          CLANG: clang-19
+        run: sh scripts/ci/install-wgpu-native.sh
+
+      - name: Build Linux CLI and GUI
+        run: |
+          mkdir -p dist/lib
+          export PATH="$HOME/.blood/bin:$PATH"
+          # Run from the workspace directory so the local vendored dependencies resolve.
+          (
+            cd bloodzip
+            BLOOD_CPU=generic BLOOD_CC=clang-19 \
+              blood build bloodzip.main --target linux-x64 -o "$GITHUB_WORKSPACE/dist/bloodzip-linux-x64"
+            BLOOD_CPU=generic BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" \
+              blood build bloodzipgui.main --target linux-x64 -o "$GITHUB_WORKSPACE/dist/bloodzip-gui-linux-x64"
+          )
+          cp "$HOME/.local/wgpu-native/lib/libwgpu_native.so" dist/lib/
+          chmod 755 dist/bloodzip-linux-x64 dist/bloodzip-gui-linux-x64
+          file dist/bloodzip-linux-x64 dist/bloodzip-gui-linux-x64
+          readelf -d dist/bloodzip-gui-linux-x64 | grep -E 'NEEDED|RUNPATH|RPATH'
+
+      - name: Run native, CLI and interop tests
+        run: |
+          zz=$(command -v 7zz || command -v 7z)
+          BLOODZIP_7ZZ="$zz" ./scripts/test.sh dist/bloodzip-linux-x64
+          (cd bloodzip && BLOOD_CC=clang-19 blood test bloodzip)
+
+      - name: Run GUI operation selftest
+        run: |
+          tmp=$(mktemp -d)
+          mkdir -p "$tmp/src/sub" "$tmp/scratch"
+          printf 'hello from linux ci\n' > "$tmp/src/hello.txt"
+          : > "$tmp/src/empty.txt"
+          printf 'nested payload\n' > "$tmp/src/sub/nested.txt"
+          BLOODZIP_GUI_SELFTEST=1 \
+            dist/bloodzip-gui-linux-x64 dist/bloodzip-linux-x64 "$tmp"
+
+      - name: Try headless Vulkan rendering
+        continue-on-error: true
+        run: |
+          icd=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -n 1 || true)
+          if [ -n "$icd" ]; then export VK_ICD_FILENAMES="$icd"; fi
+          export WGPU_BACKEND=vulkan
+          tmp=$(mktemp -d)
+          env BLOODZIP_GUI_PATH="$PWD/docs" \
+            dist/bloodzip-gui-linux-x64 --headless-render "$tmp/linux-main.png" --frames 2 \
+            > "$tmp/render.log" 2>&1 || { cat "$tmp/render.log"; exit 1; }
+          cat "$tmp/render.log"
+          file "$tmp/linux-main.png"
+
+      - name: Package Linux archive
+        run: ./scripts/package-linux.sh
+
+      - name: Validate Linux package layout and installer
+        run: |
+          tmp=$(mktemp -d)
+          tar -xzf dist/BloodZip-linux-x64.tar.gz -C "$tmp"
+          test -x "$tmp/BloodZip/bloodzip-gui"
+          test -f "$tmp/BloodZip/lib/libwgpu_native.so"
+          HOME="$tmp/home" sh "$tmp/BloodZip/install-context.sh" > "$tmp/install.log"
+          test -x "$tmp/home/.local/share/bloodzip/bloodzip-gui"
+          test -f "$tmp/home/.local/share/bloodzip/lib/libwgpu_native.so"
+          test -f "$tmp/home/.local/share/applications/bloodzip.desktop"
+          cat "$tmp/install.log"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/BloodZip-linux-x64.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64 (GUI + CLI, cross-compiled)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install linker prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends \
+            clang-19 lld-19 zip unzip xz-utils
+          sudo ln -sf /usr/bin/clang-19 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/ld.lld-19 /usr/local/bin/ld.lld
+
+      - name: Install Blood 0.0.30
+        run: sh scripts/ci/install-blood.sh
+
+      - name: Install Zig 0.17.1
+        run: sh scripts/ci/install-zig.sh
+
+      - name: Build blood-zig adapter
+        env:
+          BLOOD_NATIVE_CC: clang-19
+        run: sh scripts/ci/install-blood-zig.sh
+
+      - name: Build Windows CLI and GUI
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          export BLOOD_CC="$HOME/.local/blood-zig/bin/blood-zig"
+          export BLOOD_CPU=generic
+          mkdir -p dist
+          (
+            cd bloodzip
+            blood build bloodzip.main --target windows-x64 -o "$GITHUB_WORKSPACE/dist/bloodzip-windows-x64.exe"
+            blood build bloodzipgui.main --target windows-x64 -o "$GITHUB_WORKSPACE/dist/bloodzip-gui-windows-x64.exe"
+          )
+          file dist/bloodzip-windows-x64.exe dist/bloodzip-gui-windows-x64.exe
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+          for name in ("bloodzip-windows-x64.exe", "bloodzip-gui-windows-x64.exe"):
+              data = (Path("dist") / name).read_bytes()
+              assert data[:2] == b"MZ", name
+              pe = struct.unpack_from("<I", data, 0x3C)[0]
+              assert data[pe:pe + 4] == b"PE\0\0", name
+              machine = struct.unpack_from("<H", data, pe + 4)[0]
+              optional = pe + 24
+              magic = struct.unpack_from("<H", data, optional)[0]
+              assert magic == 0x20B, (name, hex(magic))
+              subsystem = struct.unpack_from("<H", data, optional + 68)[0]
+              print(f"{name}: PE32+ machine=0x{machine:04x} subsystem={subsystem} bytes={len(data)}")
+              assert machine == 0x8664, name
+              assert subsystem == 3, (name, subsystem)
+          PY
+
+      - name: Package Windows archive
+        run: sh scripts/package-windows.sh
+
+      - name: Verify Windows archive contents
+        run: |
+          unzip -tq dist/BloodZip-windows-x64.zip
+          unzip -l dist/BloodZip-windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/BloodZip-windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [macos, windows, linux]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 manifest
+        run: |
+          cd release-assets
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish rolling continuous pre-release
+        if: github.ref_type == 'branch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=continuous
+          title="bloodZip continuous (${GITHUB_SHA:0:7})"
+          cat > notes.md <<EOF
+          Automated build from \`main\` at \`${GITHUB_SHA}\`.
+
+          This is a rolling pre-release, rebuilt on every push to \`main\`.
+          For a stable version use a release tag such as \`v0.1.0\`.
+          SHA-256 checksums are included in \`SHA256SUMS\`.
+          EOF
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --title "$title" --notes-file notes.md --prerelease
+            gh release upload "$tag" release-assets/* --clobber
+          else
+            gh release create "$tag" release-assets/* --target "$GITHUB_SHA" \
+              --title "$title" --notes-file notes.md --prerelease
+          fi
+
+      - name: Publish versioned release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          title="bloodZip ${tag#v}"
+          notes="docs/release-notes/${tag}.md"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            if [ -f "$notes" ]; then
+              gh release edit "$tag" --title "$title" --notes-file "$notes"
+            else
+              gh release edit "$tag" --title "$title"
+            fi
+            gh release upload "$tag" release-assets/* --clobber
+          else
+            if [ -f "$notes" ]; then
+              gh release create "$tag" release-assets/* --title "$title" --notes-file "$notes"
+            else
+              gh release create "$tag" release-assets/* --title "$title" --generate-notes
+            fi
+          fi

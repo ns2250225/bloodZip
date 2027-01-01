@@ -1,0 +1,11 @@
+Package {
+    name: "bloodzip_gui"
+    version: "0.1.0"
+    entry: "bloodzipgui.main"
+    deps: [
+        Dep { name: "ui", source: .Path { path: "../vendor/blood-ui/ui" }, allow_ffi: true }
+        Dep { name: "ui.app", source: .Path { path: "../vendor/blood-ui/ui/app" }, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Path { path: "../vendor/blood-ui/ui/desktop" }, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Path { path: "../vendor/blood-ui/ui/tokens" } }
+    ]
+}

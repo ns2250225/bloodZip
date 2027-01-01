@@ -1,0 +1,165 @@
+# Compatibility and verification
+
+## Feature matrix
+
+| Capability | BloodZip 0.1.0 | Notes |
+|---|---|---|
+| Create `.7z` | Yes | Plain header, one solid folder, LZMA2 for `-mx=1..9`, Copy for `-mx=0` |
+| List/test/extract `.7z` | Yes | Plain and encoded headers; linear chains of Copy/LZMA1/LZMA2/Deflate/BCJ/Delta |
+| Add/update/delete inside an existing 7z | No | `a` always creates a new archive; `-y` replaces an existing path |
+| 7z solid archives with multiple substreams | Yes | Splits the decoded folder by SubStreamsInfo sizes |
+| 7z empty files and directories | Yes | EmptyStream/EmptyFile and WinAttributes |
+| 7z UTF-16LE names | Yes | UTF-8 ↔ UTF-16 including surrogate pairs |
+| 7z compressed headers | Read | Official 26.07 LZMA1 encoded headers decoded with bounded known-size mode |
+| 7z folder/pack/substream CRCs | Yes | Every defined CRC is verified |
+| 7z encryption | No | Rejected as unsupported coder/feature |
+| 7z BCJ (x86, ARM, ARMThumb, ARM64, PPC, IA64, SPARC, RISC-V) | Read | Linear chains such as BCJ+LZMA2 (official default for x86 executables) and BCJ+Deflate verified |
+| 7z Delta | Read | Official Delta+LZMA2 chain verified byte-for-byte |
+| 7z BCJ2 and other multi-input codecs | No | Complex folders are rejected; no silent misdecode |
+| 7z LZMA coder with known size | Read | Tested with 7-Zip `-m0=LZMA` |
+| 7z Deflate coder | Read | Tested with 7-Zip `-m0=Deflate` |
+| ZIP stored/deflated, ZIP64, CRC checks | Yes | Provided by pure-Blood `zip`; size limits shown below |
+| TAR USTAR/PAX/GNU | Yes | Provided by pure-Blood `tar`; symlink/hardlink entries rejected by CLI |
+| XZ and raw LZMA2/LZMA1 | Yes through Blood `xz` | Whole-stream decode/encode, presets 0–9 on write |
+| gzip | Yes | Through `std.compress.gzip`; levels 0–9 |
+| 7-Zip File Manager-style GUI | Yes | macOS universal app tested; Windows GUI cross-built; Linux GUI source requires native UI libraries (no prebuilt Linux GUI) |
+| In-window menus, toolbar, address bar, file/archive list | Yes | Blood UI; selection, navigation, archive virtual folders |
+| GUI Add / Extract / Test / New Folder / Rename / Delete / Info / Options | Yes | Calls the verified BloodZip CLI or filesystem primitives |
+| GUI drag/drop, copy/move, favorites, tabs, Ctrl-click multi-select, in-window right-click popup | No | See [gui.md](gui.md) |
+| OS right-click integration | Partial | macOS Finder Services installed/tested; Windows classic registry verbs packaged; Linux Nautilus/Dolphin/Nemo helpers packaged |
+| RAR, ISO, encryption, Unix permissions, xattrs, ACLs | No | Outside this implementation |
+| Symlinks/hardlinks on create or extract | No | Refused to avoid escaping the extraction root |
+
+The project is a functional core reimplementation, not feature parity with all of 7-Zip.
+7-Zip 26.07 contains 291,347 lines of C++ under `CPP`; this repository implements a
+well-tested subset and documents the remaining boundary rather than claiming a complete
+port.
+
+## Interoperability verified against 7-Zip 26.07
+
+The official macOS arm64 `7zz` binary from the 26.07 release was used as an oracle:
+
+- BloodZip LZMA2 and Copy `.7z` archives: `7zz t` reports `Everything is Ok`; `7zz l -slt`
+  shows the expected solid block, LZMA2/Copy methods, member names, sizes, modification
+  times and per-file CRC32 values. A 1.23 MB test input (including a 70 KB incompressible
+  file) passed both implementations at levels 0 and 6.
+- Official 7-Zip `.7z` archives made with default LZMA2 (compressed LZMA1 header, solid
+  block), explicit LZMA, Deflate, and multi-folder Copy were read, fully decoded,
+  CRC-checked and extracted by BloodZip. Extracted trees compared byte-for-byte with the
+  inputs.
+- Official archives of x86 Linux/Windows executables using the automatic `BCJ+LZMA2`
+  filter chain were fully decoded by BloodZip; the extracted Linux and Windows binaries
+  compared byte-for-byte with their originals. Forced `BCJ+Deflate`, all eight BCJ
+  architectures with LZMA2, and `Delta+LZMA2` passed too.
+- ZIP and TAR created by BloodZip passed `7zz t`; gzip output passed `7zz t`.
+- Archives from BloodZip round-trip through its own list/test/extract paths for 7z, ZIP,
+  TAR, XZ and gzip.
+
+## Safety checks in the automated suite
+
+`scripts/test.sh` performs 37 checks:
+
+- Corrupting a packed byte makes `bloodzip t` fail; the test expects a non-zero exit.
+- Official `BCJ` (all eight supported architectures) and `Delta` filter chains with LZMA2
+  are decoded and compared byte-for-byte against the original executable.
+- A ZIP and a TAR with a `../` member are rejected and no escaped file appears.
+- Extraction refuses to follow a pre-existing symlink directory inside the destination.
+- Archiving a directory containing a symlink fails and leaves no output archive.
+- Extraction refuses to overwrite an existing file unless `-y` is given.
+- Flat extraction and positional output directories are exercised.
+- The official `7zz` oracle is optional in the script; when unavailable, only the checks
+  that invoke it are skipped.
+
+`blood test` adds 11 native Blood tests covering varint boundaries (including 64-bit
+values), UTF-16 surrogate pairs, FILETIME conversion, portable names, LZMA2/Copy and
+directory-only archives, corruption, CLI basename/format/output-name helpers.
+
+## Platform artifacts
+
+| Platform | Artifact | Build path | Runtime validation |
+|---|---|---|---|
+| macOS 15+ arm64 | `dist/bloodzip-macos-arm64` | Native Blood + Homebrew Clang 22 | Built and exercised with the 37-check suite on this Mac |
+| macOS 15+ x86-64 | `dist/bloodzip-macos-x64` | Blood `macos-x64` target + Homebrew Clang 22 | Exercised with the 37-check suite under Rosetta 2 on this Mac |
+| Linux x86-64 (glibc 2.27+) | `dist/bloodzip-linux-x64` | Blood target `linux-x64` + blood-zig + Zig 0.17.1 | ELF structure/imports inspected; local execution requires a Linux machine or emulator |
+| Windows 10+ x86-64 | `dist/bloodzip-windows-x64.exe` | Blood target `windows-x64` + blood-zig + Zig 0.17.1 (MinGW-w64 ABI) | PE structure/imports inspected; local execution requires Windows or Wine |
+| macOS universal GUI | `dist/BloodZip.app` | Blood UI + Arm64/x86-64 lipo | Offscreen Metal renders on both slices, GUI operation selftest, live window launch; ad-hoc signed |
+| macOS Finder Services | `dist/BloodZipServices.app` | Universal Objective-C helper + bundled Blood GUI/CLI | Registered and invoked through `NSPerformService` for all five actions |
+| Windows GUI package | `dist/BloodZip-windows-x64.zip` | Includes cross-built UI executable and context scripts | D3D12/DirectWrite/DComp imports inspected; not run on Windows |
+| Linux package | `dist/BloodZip-linux-x64.tar.gz` | CLI + Nautilus/Dolphin/Nemo context scripts | Helper actions exercised locally with the BloodZip CLI; menu files syntax-checked only |
+
+The Linux/Windows artifacts are cross-linked on this Apple silicon Mac with the
+MIT-licensed `blood-zig` adapter. The Windows executable is **not** MSVC-linked; it uses
+Zig's MinGW-w64 libraries. Blood marks Windows support experimental, and the adapter is
+not part of Blood's upstream tested pipeline. The cross artifacts should be smoke-tested
+on their target OS before production use. No Windows or Linux VM was available locally
+for runtime tests; that limitation is stated instead of treating structural inspection
+as a runtime test.
+
+Structural results from `scripts/verify-artifacts.sh`:
+
+- Linux: ELF64 x86-64 executable, interpreter `/lib64/ld-linux-x86-64.so.2`, needed
+  libraries `libc.so.6`, `libpthread.so.0`, `libdl.so.2`; highest referenced glibc symbol
+  version is `GLIBC_2.25`, below the documented glibc 2.27 target floor.
+- Windows: COFF x86-64 PE32+ console executable, `IMAGE_FILE_MACHINE_AMD64`, subsystem
+  `IMAGE_SUBSYSTEM_WINDOWS_CUI`; imports include `KERNEL32.dll`, `WS2_32.dll`, `bcrypt.dll`
+  and the Universal CRT API sets.
+- Both Linux and Windows cross artifacts contain the BloodZip usage strings, confirming
+  the application code was compiled and linked rather than producing a stub.
+
+## GUI and shell integration verification
+
+- `scripts/test-gui.sh` drives the GUI state machine without a window: it creates 7z, ZIP, TAR, XZ
+  and gzip archives, extracts and compares files, checks the CLI's Test result, then creates,
+  renames and deletes a folder. All operations passed with the packaged Blood binaries.
+- The packaged universal `BloodZip.app` rendered five real UI states offscreen through Metal:
+  local folder, archive view, Add dialog, Extract dialog and File menu. The arm64 and Rosetta
+  x86-64 slices were both rendered. Additional Options/About screenshots are included in
+  [docs/screenshots](screenshots).
+- A live `open dist/BloodZip.app --args <archive>` launch produced a 1120×720 window titled
+  `BloodZip`, confirmed through native window enumeration. The automation host lacked macOS
+  Screen Recording/Accessibility permission, so visual verification used the app's own headless
+  Metal screenshots.
+- macOS Finder Services: LaunchServices shows the provider with its service list; a native
+  `NSPerformService` caller exercised Extract Here, Extract to Folder, Compress to 7z,
+  Compress to ZIP and Open with BloodZip with real file URLs. All produced the expected files or
+  GUI window. The OS service menu itself sits under Finder's system Services/Quick Actions area.
+- Windows GUI: cross-build produced a PE32+ x86-64 console executable importing D3D12, DirectWrite,
+  DComp, DXGI, USER32, GDI32 and IMM32. The context-menu PowerShell scripts are included but were
+  not executed on this macOS host. Windows classic verbs are single-selection and appear under
+  "Show more options" on Windows 11.
+- Linux: no usable GUI binary is packaged because this cross host lacks wgpu-native/Wayland/XCB
+  development libraries; the shared POSIX context helper passed extract-here, extract-to-folder,
+  compress-to-7z and compress-to-zip tests using the BloodZip CLI. Linux file-manager menus were
+  not loaded in a desktop session.
+
+## 7z writer details
+
+- Signature: `37 7A BC AF 27 1C`, version 0.4, CRC32-protected start header.
+- Next header: always plain `kHeader`; no EncodedHeader on write.
+- Main streams: one folder, one packed stream, Copy or LZMA2.
+- Files: all non-empty regular files are concatenated into one solid folder; each gets a
+  substream size and CRC32. Empty files/directories use EmptyStream plus optional
+  EmptyFile.
+- Names are NUL-terminated UTF-16LE; all files get WinAttributes (`0x10` directory,
+  `0x20` archive), and mtimes are stored when at least one input has a positive time.
+
+## 7z reader details
+
+- Verifies magic/version, start-header CRC32, next-header CRC32, pack bounds, folder and
+  substream sizes, all defined digest CRCs, and final file mapping counts.
+- Accepts LZMA1 header streams without an end marker by decoding to the known folder
+  output size.
+- Decodes linear folders whose coders each have one input and one output (Copy, LZMA1,
+  LZMA2, Deflate, Delta, eight simple BCJ filters) and rejects complex/multi-input
+  folders, unknown codecs, external name/time streams, anti-items, and symlink/reparse
+  attributes.
+
+## Reproducing the comparisons
+
+```sh
+./scripts/test.sh dist/bloodzip-macos-arm64
+/path/to/7zz t /tmp/some.7z
+```
+
+The fixed test inputs and expected checks are in [scripts/test.sh](../scripts/test.sh).
+Reference downloads and their hashes are listed in [build.md](build.md).

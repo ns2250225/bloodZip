@@ -1,0 +1,13 @@
+* text=auto
+*.sh text eol=lf
+*.blood text eol=lf
+*.m text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.yml text eol=lf
+*.png binary
+*.zip binary
+*.tar.gz binary
+vendor/7zip-bin/7zz binary
+# Keep the downloaded upstream reference tree byte-for-byte (it contains CRLF files).
+vendor/7zip-src/** -text

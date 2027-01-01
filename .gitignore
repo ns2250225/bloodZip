@@ -1,0 +1,16 @@
+.DS_Store
+*.pyc
+__pycache__/
+.pytest_cache/
+*.dSYM/
+*.o
+
+# Local build outputs and logs (CI publishes release artifacts instead).
+/dist/
+/logs/
+
+# Large downloaded toolchain/reference archives. The pinned checksum file is kept.
+/vendor/blood-release/*
+!/vendor/blood-release/SHA256SUMS.txt
+/vendor/7z2607-src.tar.xz
+/vendor/7z2607-mac.tar.xz

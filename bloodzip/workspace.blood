@@ -1,0 +1,3 @@
+Workspace {
+    members: ["app", "gui", "vendor/xz", "vendor/zip", "vendor/tar", "vendor/blood-ui/**"]
+}
