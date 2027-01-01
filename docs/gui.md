@@ -104,7 +104,7 @@ no modal dialog or menu is open.
 |---|---|
 | macOS arm64 / x86-64 | Universal `dist/BloodZip.app`; both slices rendered with Metal; notarization not performed (ad-hoc signed only). |
 | Windows x86-64 | Cross-built `dist/bloodzip-gui-windows-x64.exe` using blood-zig + Zig, with D3D12/DirectWrite/DComp imports; not run on a Windows host. It uses the console PE subsystem. |
-| Linux x86-64 | Source compiles through Blood, but this macOS cross-build lacks the Wayland/XCB/xkbcommon/freetype/HarfBuzz/fontconfig/wgpu-native target development libraries. No real Linux GUI binary is included; build natively on Linux with `pkg/ui` dependencies. |
+| Linux x86-64 | GitHub Actions builds the native GUI on `ubuntu-24.04` with Clang 19, the Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig development packages and wgpu-native v29.0.1.1. The release archive bundles `lib/libwgpu_native.so`; the CI Linux job runs the GUI operation selftest. |
 
 Build the macOS app and its screenshots/test prerequisites with:
 
@@ -126,3 +126,8 @@ The packaged app was also launched and inspected through the macOS accessibility
 a 1120×720 `BloodZip` window; the reserved titlebar group is 28 pt tall, the 文件/编辑/视图/工具/帮助
 buttons start below it, and the system menu bar items are 编辑/视图/窗口. Visual checks use the
 app's own Metal offscreen renderer because the automation helper lacks Screen Recording permission.
+
+The GitHub Actions Linux job compiles the same GUI source against the real Wayland/X11 and
+wgpu-native host, runs the operation selftest, and attempts a headless Vulkan render with the
+runner's software Vulkan ICD (recorded in the workflow log; the render step is best-effort because
+hosted runners do not guarantee a GPU driver).

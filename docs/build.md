@@ -1,5 +1,33 @@
 # Build and toolchain notes
 
+## GitHub Actions (canonical release build)
+
+`.github/workflows/release.yml` builds and publishes the three platform packages. It is the
+authoritative build for release artifacts; the local cross-compilation notes below document how
+this repository was originally developed on an Apple silicon Mac.
+
+| Job | Runner | Toolchain and result |
+|---|---|---|
+| `macos` | `macos-15` (Apple Silicon) | Downloads Blood 0.0.30, installs Homebrew LLVM, runs `scripts/build-macos.sh` and `scripts/build-macos-services.sh`, tests the CLI/GUI and uploads the two universal app zips. |
+| `linux` | `ubuntu-24.04` | Installs Clang 19, lld 19 and the Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig/Vulkan headers, downloads Blood 0.0.30 and wgpu-native v29.0.1.1, then natively builds the GUI and CLI, runs the selftest and packages `BloodZip-linux-x64.tar.gz`. |
+| `windows` | `ubuntu-24.04` | Installs Blood 0.0.30, Zig 0.17.1 and the pinned blood-zig adapter, cross-compiles Windows x64 CLI and GUI, validates the PE headers and packages `BloodZip-windows-x64.zip`. |
+| `release` | `ubuntu-24.04` | Waits for all three builds, writes `SHA256SUMS` and publishes a versioned Release for `v*` tags or updates the rolling `continuous` pre-release for pushes to `main`. |
+
+The installation helpers are under [`scripts/ci/`](../scripts/ci):
+
+- `install-blood.sh` downloads the pinned Blood archive (macOS arm64 or Linux x86-64) and verifies
+  its hard-coded SHA-256 before extraction.
+- `install-wgpu-native.sh` downloads wgpu-native v29.0.1.1, verifies its SHA-256 and writes the
+  `wgpu-clang` wrapper required by Blood's Linux UI host. The wrapper adds `-Wl,-rpath,'$ORIGIN/lib'`
+  so the packaged GUI finds the bundled `lib/libwgpu_native.so`.
+- `install-zig.sh` downloads and verifies Zig 0.17.1.
+- `install-blood-zig.sh` builds the MIT-licensed
+  [blood-zig](https://github.com/blazee5/blood-zig) adapter at commit
+  `ebc1aa58379458cc7ea5bb49eac1c184dd539431` against Blood and Zig.
+
+No credential or repository secret is required. The release job uses the workflow's built-in
+`GITHUB_TOKEN` with `contents: write`. Pull requests build and test but never publish.
+
 ## Installed local toolchain
 
 This machine is macOS 26.1 on Apple silicon. The following were installed for this project:
@@ -40,7 +68,8 @@ callback grant is not enabled for this local workspace copy.
 On macOS the UI builds AppKit/Metal Objective-C sources that ship in that package. No external
 Homebrew GPU library is required. The Windows builder produces D3D12/DirectWrite/DComp imports.
 The Linux target needs Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig and wgpu-native
-development files at build time; they are not present on this macOS cross host.
+development files at build time; they are not present on this macOS cross host. The GitHub Actions
+Linux job installs them and builds the real GUI.
 
 ## Native macOS build
 
@@ -98,8 +127,9 @@ and run against the registered names. All five actions were verified on this Mac
 Blood v0.0.30 compiles Linux x86-64 and Windows x86-64 targets, but linking needs each target's
 startup code and C library. This project uses the MIT-licensed
 [blood-zig](https://github.com/blazee5/blood-zig) adapter pinned to
-`ebc1aa58379458cc7ea5bb49eac1c184dd539431` and Zig 0.17.1 to supply those libraries. No CI account,
-Docker, Microsoft SDK, or Visual Studio installation is involved.
+`ebc1aa58379458cc7ea5bb49eac1c184dd539431` and Zig 0.17.1 to supply those libraries. This local
+path involves no Docker, Microsoft SDK or Visual Studio installation; the Windows CI job uses the
+same adapter on Ubuntu.
 
 ```sh
 export PATH="$HOME/.blood/bin:$HOME/.local/toolchains/zig-0.17.1:/opt/homebrew/opt/llvm/bin:$PATH"
@@ -134,11 +164,16 @@ Microsoft's MSVC linker.
   PowerShell helper/installer/uninstaller and a README.
 - `dist/BloodZip-linux-x64.tar.gz` with the Linux CLI and Nautilus/Dolphin/Nemo context helpers.
 
-Linux GUI limitation: Blood's Linux UI C sources compile to a headless-only binary when the
-Wayland/XCB/xkbcommon/wgpu headers are absent. Such a binary is not a usable GUI and is therefore
-not packaged. A real Linux GUI must be built natively on Linux with the packages listed in Blood's
-`pkg/ui/README.md` (Clang 19+, Wayland/XCB/xkbcommon, FreeType, HarfBuzz, Fontconfig, wgpu-native
-v29 and a Vulkan-capable driver). The GUI source itself is platform-neutral Blood.
+Linux GUI limitation of the local cross-build: Blood's Linux UI C sources compile to a
+headless-only binary when the Wayland/XCB/xkbcommon/wgpu headers are absent. Such a binary is not
+a usable GUI and is therefore not packaged by `scripts/package-cross.sh`. A real Linux GUI needs
+Clang 19+, Wayland/XCB/xkbcommon, FreeType, HarfBuzz, Fontconfig, wgpu-native v29 and a
+Vulkan-capable driver. The GitHub Actions `linux` job has all of these and builds/packages the
+real GUI; the source itself is platform-neutral Blood.
+
+Large downloaded archives (`vendor/blood-release/`, `vendor/7z2607-*.tar.xz`), `dist/` and `logs/`
+are ignored by git; the checksum manifest for the local Blood download is retained. CI downloads
+its inputs from the pinned URLs and verifies them itself.
 
 ## macOS right-click installation
 

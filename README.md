@@ -1,112 +1,216 @@
-# BloodZip
+# bloodZip
 
-用 [Blood](https://github.com/anomalyco/blood) 编写的原生归档工具、7-Zip File Manager 风格 GUI 和系统右键集成。核心 7z 容器读写、图形界面与命令行均为 Blood 源码实现，不包装、不链接 7-Zip 的 C++ 引擎。
+[![Build and Release](https://github.com/ns2250225/bloodZip/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/ns2250225/bloodZip/actions/workflows/release.yml)
+[![Latest release](https://img.shields.io/github/v/release/ns2250225/bloodZip)](https://github.com/ns2250225/bloodZip/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![BloodZip 图形界面](docs/screenshots/main-window.png)
+**bloodZip** 是用 [Blood](https://github.com/anomalyco/blood) 编写的原生归档工具、中文图形界面和系统右键集成。7z 容器读写、命令行、GUI 状态与布局均为 Blood 源码实现；不包装、不链接 7-Zip 的 C++ 引擎。官方 7-Zip 仅作为格式互操作与性能测试的对照程序。
 
-> **范围说明（0.1.0）**：这是可用的核心重构版和 7-Zip 风格文件管理器，不是完整 7-Zip 的逐行移植或功能对等替代品。GUI 已提供菜单栏、工具栏、地址栏、文件/归档列表和主要操作对话框；没有实现 7-Zip 的全部功能（见下方限制）。macOS 原生 GUI 已完成构建与运行验证；Windows GUI 已交叉编译；Linux 预编译包目前提供 CLI 与右键集成，GUI 需在 Linux 上按依赖原生构建。macOS Finder 的第三方右键动作位于系统 **Services/Quick Actions** 区域，而不是顶层菜单项。
+> **0.1.0 范围说明**：bloodZip 是可用的核心重构版，不是完整 7-Zip 的逐行移植或功能对等替代品。它支持 7z、ZIP、TAR、XZ、gzip 的常用创建、列表、测试和解压路径，但没有 7-Zip 的全部格式、编码器、加密和 Windows 文件管理器功能。详见[已知限制](#已知限制)。
 
-## 图形界面
+![bloodZip 中文图形界面](docs/screenshots/main-window.png)
 
-![归档浏览与解压对话框](docs/screenshots/extract-dialog.png)
+## 目录
 
-`BloodZip.app` 是真正的原生 GPU 窗口（Blood `pkg/ui`，macOS 上为 AppKit + Metal），界面为简体中文。macOS 使用透明标题栏与全尺寸内容视图，GUI 在顶部预留 28 pt 原生标题栏安全区，菜单栏位于其下，因此不会与窗口左上角的关闭/最小化/最大化按钮重叠。
+- [与官方 7-Zip 的性能对比](#与官方-7-zip-的性能对比)
+- [功能概览](#功能概览)
+- [下载与安装](#下载与安装)
+- [快速使用](#快速使用)
+- [右键菜单集成](#右键菜单集成)
+- [构建与 GitHub Actions 自动发布](#构建与-github-actions-自动发布)
+- [验证](#验证)
+- [已知限制](#已知限制)
+- [许可证与第三方组件](#许可证与第三方组件)
+
+## 与官方 7-Zip 的性能对比
+
+下面是在本机对同一份 7z 语料做的实测，不是估算。测试日期为 **2027-01-01**，详细结果和复现命令见 [docs/benchmark.md](docs/benchmark.md)。
+
+**测试环境**
+
+| 项目 | 值 |
+|---|---|
+| 机器 | Mac14,3，Apple M2，8 逻辑核心，8 GiB 内存 |
+| 系统 | macOS 26.1 |
+| bloodZip | 0.1.0，Blood 0.0.30，arm64 release 构建 |
+| 7-Zip | 官方 26.07（arm64 命令行 `7zz`），仅作测试对照 |
+
+**语料**：`docs/*.md`（不含基准报告本身）、`bloodzip/` 源码，以及确定性生成的两个 2 MiB 二进制文件（不可压缩随机数据和 4 KiB 重复块数据）。共 **304 个文件、11.88 MiB（12,453,577 字节）**。级别 6、7z 固实归档；先预热一次，再计时三次并取中位数；系统页缓存为热缓存。
+
+### 同参数单线程
+
+7-Zip 限制为与 bloodZip 相同的 LZMA2 参数：8 MiB 字典、BT4、`fb=64`、`lc=3`、`lp=0`、`pb=2`、单线程、固实归档。
+
+| 工具 | 压缩中位数 | 压缩速度 | 归档大小 | 压缩后 / 原始 | 解压中位数 | 解压速度 |
+|---|---:|---:|---:|---:|---:|---:|
+| **bloodZip 0.1.0** | **1.89 s** | **6.28 MiB/s** | 3.44 MiB | 28.96% | 0.128 s | 92.6 MiB/s |
+| 7-Zip 26.07（同参数单线程） | 1.91 s | 6.23 MiB/s | 3.40 MiB | 28.64% | 0.095 s | 125.0 MiB/s |
+
+**结果解读**：在相同参数下，bloodZip 的压缩时间与 7-Zip 基本持平（1.89 s 对 1.91 s），归档体积约多 **1.1%**；解压约为 0.128 s 对 0.095 s，速度约为 7-Zip 的 74%。这说明其纯 Blood 的 LZMA2 编码器在压缩吞吐上已接近原版实现，但解码和体积仍有差距。
+
+### 级别 6 默认设置
+
+7-Zip 使用自己的级别 6 默认设置：自动选择线程和字典（本次测得 `LZMA2:12m`）。bloodZip 当前只能单线程、8 MiB 字典，因此这一组不是同参数比较。
+
+| 工具 | 压缩中位数 | 压缩速度 | 归档大小 | 压缩后 / 原始 | 解压中位数 | 解压速度 |
+|---|---:|---:|---:|---:|---:|---:|
+| **bloodZip 0.1.0** | **1.89 s** | **6.28 MiB/s** | 3.44 MiB | 28.96% | 0.128 s | 92.6 MiB/s |
+| 7-Zip 26.07（级别 6 默认设置） | 0.98 s | 12.06 MiB/s | 3.42 MiB | 28.83% | 0.094 s | 126.1 MiB/s |
+
+在开箱默认设置下，7-Zip 的压缩速度约为 bloodZip 的 **2 倍**，主要来自多线程；两者的归档大小接近。解压方面 7-Zip 仍然更快。**bloodZip 当前不声称在性能或功能上超过 7-Zip。**
+
+> 以上是单机、单语料的实测结果，受 CPU、文件系统、系统负载、文件类型和编译选项影响。它只比较 7z 的压缩/解压吞吐与体积，不比较 GUI、格式覆盖面、功能完整性或成熟度。复现方法见 [scripts/benchmark.py](scripts/benchmark.py)，需要本机有构建好的 `bloodzip` 和官方 `7zz`。
+
+## 功能概览
+
+### 命令行（`bloodzip`）
+
+- **7z 创建**：单固实块 LZMA2（`-mx=0` 为 Copy）、`-mx=0..9`、多子流 CRC32、UTF-16LE 名称、FILETIME、WinAttributes、空文件和空目录。
+- **7z 读取**：明文头与压缩头；Copy、LZMA1、LZMA2、Deflate、Delta 和 8 种简单 BCJ（x86、ARM、ARMThumb、ARM64、PPC、IA64、SPARC、RISC-V）线性链；校验所有已定义 CRC。
+- **其他格式**：纯 Blood 的 ZIP（含 ZIP64）、TAR（USTAR/PAX/GNU）和 XZ；gzip 使用 Blood 标准库。支持创建、列表、测试和解压。
+- **安全行为**：默认拒绝覆盖已有输出；解压拒绝路径穿越、绝对路径和符号链接目录逃逸；拒绝归档符号链接输入。
+
+### 中文图形界面（`bloodZip` / `BloodZip.app`）
+
+![归档视图与解压对话框](docs/screenshots/extract-dialog.png)
 
 - 7-Zip File Manager 风格布局：`文件 / 编辑 / 视图 / 工具 / 帮助` 菜单、`添加 / 解压 / 测试 / 新建文件夹 / 删除 / 信息 / 上级 / 刷新` 工具栏、可编辑地址栏、`名称 / 大小 / 类型 / 修改时间` 列表和状态栏。
-- 浏览本地目录；在列表中打开 7z/ZIP/TAR/XZ/gzip 归档；在归档内进入/返回虚拟目录。
-- **添加到压缩包** 对话框：7z、ZIP、TAR、XZ、GZ，压缩级别 0–9，显示将使用的条目数量。
-- **解压** 对话框：目标路径、是否覆盖、是否取消目录层级、是否完成后打开目标目录。
-- **测试压缩包**、**新建文件夹**、**重命名**、**删除（带确认）**、**详细信息**、**选项**、**关于 BloodZip**。
-- **全选 / 取消选择 / 反向选择** 以及 Cmd/Ctrl 快捷键（O/N/E/T/I/A/Q、Shift+A/N、F2、F5、Option/Alt+Up、Enter、Escape）。
-- 操作由同目录的 BloodZip CLI 执行，因此 GUI 与 CLI 使用完全相同的归档实现和校验逻辑；GUI 可用 `BLOODZIP_CLI` 覆盖 CLI 路径。
+- 浏览本地目录；打开 7z/ZIP/TAR/XZ/gzip 归档；在归档内进入/返回虚拟目录。
+- **添加到压缩包**（7z/ZIP/TAR/XZ/GZ、压缩级别 0–9、显示参与项目数）、**解压**（目标路径、覆盖、取消目录层级、完成后打开目标目录）、**测试压缩包**、**新建文件夹**、**重命名**、**删除确认**、**详细信息**、**选项**、**关于**。
+- 支持全选、取消选择、反向选择和 Cmd/Ctrl 快捷键。
+- 界面固定为简体中文；macOS 应用程序菜单也中文化。macOS 使用透明标题栏与全尺寸内容视图，GUI 预留 28 pt 标题栏安全区，菜单栏位于其下，不会与关闭/最小化/最大化按钮重叠。
+- 操作通过同目录的 `bloodzip` CLI 执行，GUI 与 CLI 使用同一归档引擎。可用 `BLOODZIP_CLI` 覆盖 CLI 路径。
 
-完整按键、行为与未实现项见 [GUI 文档](docs/gui.md)。
+更多界面行为、快捷键和未实现项见 [docs/gui.md](docs/gui.md)。
 
-## 右键菜单集成
+### 右键集成
 
-| 平台 | 集成 | 当前状态 |
+| 平台 | 集成方式 | 已实现动作 |
 |---|---|---|
-| macOS | `BloodZip.app` + `BloodZipServices.app`（5 个原生 `NSServices`：Extract Here、Extract to Folder、Compress to 7z、Compress to ZIP、Open with BloodZip） | **已安装到本机 `~/Applications` 并注册**；通过 Apple `NSPerformService` API 实际触发验证 |
-| Windows | 解压包中的 `install.ps1` 注册单用户 Explorer 经典右键动作与可选 ProgID/OpenWith | 已交叉编译 GUI/CLI 并写好 PowerShell 脚本；本机没有 Windows/PowerShell，尚未在 Windows 上执行 |
-| Linux | CLI 安装包附带 Nautilus Scripts、Dolphin service menus、Nemo actions | 右键 helper 已在 macOS 上用同一 BloodZip CLI 实测；Linux 文件管理器菜单安装脚本未在 Linux 桌面运行 |
+| macOS | 原生 `NSServices`（Finder 的 Services / 快速操作） | Extract Here、Extract to Folder、Compress to 7z、Compress to ZIP、Open with BloodZip |
+| Windows | HKCU 单用户经典注册表动词 + PowerShell helper | 解压到当前目录/文件夹、压缩为 7z/ZIP、用 BloodZip 打开/压缩当前目录 |
+| Linux | Nautilus Scripts、Dolphin service menus、Nemo actions | 解压到当前目录/文件夹、压缩为 7z/ZIP |
 
-![文件菜单](docs/screenshots/file-menu.png)
+macOS 的第三方动作位于 **Finder → 右键 → 服务/快速操作**，不是顶层右键项；顶层菜单需要额外签名 Finder Sync/Share 扩展。Windows 动作是单选的，在 Windows 11 位于“显示更多选项”。Linux 按文件管理器分别适配。安装、限制和卸载见 [docs/integrations.md](docs/integrations.md)。
 
-**macOS 当前已安装**：在 Finder 中右键文件/文件夹 → **Services（服务）/快速操作**：
+## 下载与安装
 
-- `Extract Here with BloodZip`
-- `Extract to Folder with BloodZip`
-- `Compress to 7z with BloodZip`
-- `Compress to ZIP with BloodZip`
-- `Open with BloodZip`
+所有正式版本和滚动构建都发布在 [GitHub Releases](https://github.com/ns2250225/bloodZip/releases)。每个 Release 都附带 `SHA256SUMS`。
 
-如需仅在本机 macOS 上改用顶层 Finder 右键菜单，需要额外开发带 Finder Sync/Share 扩展、签名与授权的 App Extension；当前提供的是无需管理员权限、已实测可调用的 Services 方案。Windows 侧没有签名 COM `IExplorerCommand`，因此只注册了单选的经典注册表动词（Windows 11 位于“显示更多选项”）；Linux 侧按文件管理器分别适配。安装、限制与卸载见 [右键集成文档](docs/integrations.md)。
-
-## 交付物
-
-| 平台 | 文件 | 说明 |
+| 平台 | 发行文件 | 说明 |
 |---|---|---|
-| macOS（arm64 + x86-64） | [BloodZip.app](dist/BloodZip.app) | 通用 GUI + CLI 应用包；ad-hoc 签名；两个架构均做了离屏 Metal 渲染验证 |
-| macOS 应用压缩包 | [BloodZip-macos-universal.zip](dist/BloodZip-macos-universal.zip) | 便于拷贝/分发的 `BloodZip.app` 压缩包 |
-| macOS Services | [BloodZipServices.app](dist/BloodZipServices.app) | 通用原生 Finder Services 提供程序，内嵌 CLI/GUI |
-| macOS Services 压缩包 | [BloodZipServices-macos-universal.zip](dist/BloodZipServices-macos-universal.zip) | 便于拷贝/分发的 `BloodZipServices.app` 压缩包 |
-| macOS arm64 / x64 | [bloodzip-macos-arm64](dist/bloodzip-macos-arm64)、[bloodzip-macos-x64](dist/bloodzip-macos-x64) | 独立 CLI；已通过 37 项检查（x64 经 Rosetta 2） |
-| macOS ARM / Intel GUI | [bloodzip-gui-macos-arm64](dist/bloodzip-gui-macos-arm64)、[bloodzip-gui-macos-x64](dist/bloodzip-gui-macos-x64) | 独立 GUI 二进制 |
-| Windows x64 | [BloodZip-windows-x64.zip](dist/BloodZip-windows-x64.zip) | `bloodzip.exe` + 交叉编译的 `bloodzip-gui.exe` + 右键安装脚本；GUI 含 D3D12/DirectWrite/DComp 导入，运行时未在 Windows 上验证 |
-| Linux x64（glibc 2.27+） | [BloodZip-linux-x64.tar.gz](dist/BloodZip-linux-x64.tar.gz) | Linux CLI 已交叉编译并检查 ELF 结构与依赖，附 Nautilus/Dolphin/Nemo 右键脚本；未在 Linux 主机上运行；**不含可用的 Linux GUI 二进制** |
+| macOS 15+（arm64 + x86-64） | `BloodZip-macos-universal.zip` | 通用 `BloodZip.app`，内置 GUI 和 CLI；ad-hoc 签名，未公证 |
+| macOS（可选） | `BloodZipServices-macos-universal.zip` | Finder Services 集成，内嵌 CLI/GUI |
+| Windows 10/11 x86-64 | `BloodZip-windows-x64.zip` | `bloodzip.exe`、`bloodzip-gui.exe`、右键安装脚本、文档 |
+| Linux x86-64 | `BloodZip-linux-x64.tar.gz` | GUI + CLI + `lib/libwgpu_native.so` + 右键脚本 + 文档 |
 
-校验和见 [dist/SHA256SUMS](dist/SHA256SUMS)。当前用户安装位置：
+### macOS
 
-- `~/Applications/BloodZip.app`
-- `~/Applications/BloodZipServices.app`
+1. 解压 `BloodZip-macos-universal.zip`，将 `BloodZip.app` 移到 `Applications`。首次打开如果被 Gatekeeper 拦住，请右键应用并选择“打开”。
+2. 可选：解压 `BloodZipServices-macos-universal.zip`，将 `BloodZipServices.app` 放到 `Applications` 并启动一次，以注册 Finder Services。它没有 Dock 图标，会常驻后台处理菜单动作。
+3. 命令行可执行文件在 `BloodZip.app/Contents/MacOS/bloodzip`。
+
+macOS 包为 ad-hoc 签名、未做 Apple 公证；这是个人/开源构建的已知限制。
+
+### Windows
+
+1. 解压 `BloodZip-windows-x64.zip` 到任意目录。
+2. 双击 `bloodzip-gui.exe` 启动 GUI，或在 PowerShell 中运行：
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+   ```
+
+   可选的 `-Associate` 会注册可选的文件关联 ProgID/OpenWith。
+3. 卸载右键菜单运行 `uninstall.ps1`。
+
+Windows GUI/CLI 由 GitHub Actions 在 Ubuntu 上用 Blood + blood-zig + Zig 交叉编译，在 Windows 上尚未进行实机交互验证。GUI 当前使用控制台 PE 子系统，启动时可能出现短暂控制台窗口。
+
+### Linux
+
+```sh
+tar -xzf BloodZip-linux-x64.tar.gz
+cd BloodZip
+./bloodzip-gui                    # 直接启动 GUI
+./install-context.sh              # 可选：安装 CLI/GUI、桌面项和右键菜单
+```
+
+Linux GUI 依赖 Vulkan 驱动（Mesa、Intel、AMD 或 NVIDIA）、Wayland 或 X11（XWayland 可用）以及中文字体（如 Noto Sans CJK SC）。`libwgpu_native.so` 已随包附带；`install-context.sh` 会把 GUI、CLI 和库安装到 `~/.local/share/bloodzip/`。仅使用 CLI 时不需要这些图形依赖。
 
 ## 快速使用
 
 ```sh
-# 打开图形文件管理器（也可用 open --args 传初始目录/归档）
-open dist/BloodZip.app
-open dist/BloodZip.app --args /path/to/archive.7z
+# 创建归档
+bloodzip a backup.7z notes.txt 资料/ -mx=6
 
-# 或直接运行包内 GUI 二进制
-./dist/BloodZip.app/Contents/MacOS/bloodzip-gui
+# 列表、完整性测试、解压
+bloodzip l backup.7z
+bloodzip t backup.7z
+bloodzip x backup.7z -o restored/ -y
+
+# 其他格式
+bloodzip a site.zip site/ -mx=6
+bloodzip a logs.tar logs/
+bloodzip a disk.img.xz disk.img
+bloodzip a disk.img.gz disk.img
 ```
 
-CLI 仍可使用：
+`-y` 会允许覆盖已有输出；不传时默认拒绝覆盖。更多选项运行 `bloodzip --help`。GUI 中对应操作使用“添加”“解压”“测试压缩包”等中文菜单和对话框。
+
+## 右键菜单集成
+
+### macOS 当前用户安装
+
+在 macOS 上，`integrations/macos/install.sh` 可把构建目录中的两个应用到 `~/Applications` 并注册 Finder Services；也可以按[下载与安装](#下载与安装)手动放入 `Applications` 后启动 `BloodZipServices.app`。动作列表见[右键集成](#右键集成)。
+
+### Windows / Linux
+
+- Windows：解压发行包后运行 `install.ps1`；只写入 `HKCU`，不需要管理员权限。
+- Linux：运行 `./install-context.sh`；卸载运行 `./uninstall-context.sh`。
+
+右键集成的五个 macOS 动作已在本机通过 Apple `NSPerformService` API 实际触发验证；Windows PowerShell 脚本和 Linux 文件管理器菜单脚本尚未在对应桌面实机运行。
+
+## 构建与 GitHub Actions 自动发布
+
+### 工作流
+
+自动构建定义在 [`.github/workflows/release.yml`](.github/workflows/release.yml)，它会在以下场景运行：
+
+| 触发 | 行为 |
+|---|---|
+| 推送到 `main` | 构建并测试三平台；更新滚动预发布 `continuous`（不覆盖正式版本） |
+| 推送 `v*` 标签（如 `v0.1.0`） | 构建并测试三平台；创建/更新对应的正式 GitHub Release |
+| Pull Request | 只构建和测试，不发布 |
+| 手动 `workflow_dispatch` | 构建并按当前分支发布滚动预发布 |
+
+三个构建作业并行执行：
+
+| 作业 | Runner | 产物 |
+|---|---|---|
+| `macos` | `macos-15`（Apple Silicon） | `BloodZip-macos-universal.zip`、`BloodZipServices-macos-universal.zip` |
+| `linux` | `ubuntu-24.04` | `BloodZip-linux-x64.tar.gz`（含原生编译的 GUI） |
+| `windows` | `ubuntu-24.04` | `BloodZip-windows-x64.zip`（Blood + blood-zig + Zig 交叉编译的 PE 文件） |
+
+`release` 作业等待三个平台构建成功后：
+
+1. 下载三平台产物；
+2. 生成 `SHA256SUMS`；
+3. 用仓库的 `GITHUB_TOKEN`（`contents: write`）创建或更新 GitHub Release 并上传全部文件。
+
+发布工具链版本在 CI 中固定为：Blood `0.0.30`、Zig `0.17.1`、wgpu-native `29.0.1.1`（Linux）、7-Zip `26.07` 仅用于互操作测试。构建依赖安装脚本位于 [scripts/ci/](scripts/ci/)。
+
+### 发布新版本
 
 ```sh
-./dist/bloodzip-macos-arm64 a backup.7z notes.txt 资料/
-./dist/bloodzip-macos-arm64 l backup.7z
-./dist/bloodzip-macos-arm64 t backup.7z
-./dist/bloodzip-macos-arm64 x backup.7z -o restored/
-./dist/bloodzip-macos-arm64 e backup.7z -o flat/
-./dist/bloodzip-macos-arm64 a site.zip site/
-./dist/bloodzip-macos-arm64 a logs.tar logs/
-./dist/bloodzip-macos-arm64 a disk.img.xz disk.img
-./dist/bloodzip-macos-arm64 a disk.img.gz disk.img
+git tag v0.1.0
+git push origin v0.1.0
 ```
 
-CLI 选项：`-mx=0..9`、`-o DIR`/`-oDIR`、`-y`、`-t7z`/`-tzip`/`-ttar`/`-txz`/`-tgz`、`-mhc=off`、`l --json`。`a` 每次创建新归档；目标存在时需 `-y`。
+若存在 `docs/release-notes/v0.1.0.md`，工作流会把它作为 Release 说明；否则使用 GitHub 自动生成的说明。滚动构建使用标签 `continuous`，标记为 prerelease。
 
-## 7z 实现与 7-Zip 源码
+### 本机构建
 
-7-Zip 26.07 官方源码已下载到 `vendor/7zip-src` 作为格式与行为参考；其 `CPP/` 下 869 个 C++ 文件约 29.1 万行。官方 `7zz` 26.07 作为互操作测试预言机保存在 `vendor/7zip-bin`，不参与构建、不嵌入交付物。
-
-- **7z 写入**：单固实 LZMA2（`-mx=0` 为 Copy）文件夹、多子流 CRC32、UTF-16LE 名称、FILETIME、WinAttributes、空文件和目录位图、完整签名/起始头 CRC。
-- **7z 读取**：明文头与压缩头；Copy、LZMA1、LZMA2、Deflate、Delta 与 8 种简单 BCJ（x86、ARM、ARMThumb、ARM64、PPC、IA64、SPARC、RISC-V）线性链；所有已定义 CRC 都校验。
-- **其他格式**：Blood 纯语言 `zip`、`tar`、`xz` 与 `std.compress.gzip`；支持 ZIP/TAR/XZ/GZIP 的创建、列表、校验和解压。
-
-这是行为重构与核心子集重写，不是逐文件翻译；没有掩盖未移植的 7-Zip 功能。
-
-## 验证
-
-- Blood 原生测试 11 项通过；CLI 端到端检查 37 项通过（7z 0/6 级、Copy/LZMA/LZMA2/Deflate/BCJ/Delta 官方归档、ZIP/TAR/XZ/gzip、官方 7-Zip 26.07 互操作、损坏检测、路径穿越/符号链接拒绝）。
-- GUI 操作自测：用 GUI 状态机实际创建 7z/ZIP/TAR/XZ/gzip，执行解压/CRC 测试/内容比对，再创建、重命名、删除文件夹，全部通过。
-- GUI 离屏 Metal 渲染验证了主窗口、归档视图、文件菜单、解压/添加/选项/关于对话框；截图在 [docs/screenshots](docs/screenshots)。
-- macOS 实窗无障碍树确认：窗口顶部 28 pt 标题栏安全区、其下 27 pt 中文菜单栏，菜单按钮不与交通灯重叠；系统应用菜单（编辑/视图/窗口/隐藏/退出）同样为中文。
-- macOS 右键服务经 LaunchServices 注册为 Services，并通过 `NSPerformService` 实际执行了全部 5 个动作。
-- Windows GUI/CLI 交叉编译成功，PE 含 D3D12/DirectWrite/DComp 等 GUI 导入；Linux CLI/ELF 与右键 helper 已检查/测试。Linux/Windows 原生运行验证边界见下。
-
-## 构建
+在 macOS 上：
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -114,42 +218,47 @@ export BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang
 
 ./scripts/build-macos.sh             # CLI + GUI + universal BloodZip.app
 ./scripts/build-macos-services.sh    # Finder Services 提供程序
-./scripts/test-gui.sh                # GUI 操作自测 + 离屏渲染
+./scripts/test-gui.sh                # GUI 自测 + 离屏 Metal 渲染
 ./scripts/test.sh dist/bloodzip-macos-arm64
-
-./scripts/build-cross.sh             # Linux/Windows CLI 与 Windows GUI
-./scripts/package-cross.sh           # Windows zip 与 Linux tar.gz
-./scripts/package-release.sh         # 汇总打包、生成并校验 dist/SHA256SUMS
-
-./integrations/macos/install.sh      # 安装到 ~/Applications 并注册 Finder Services
 ```
 
-精确工具链版本、下载校验值、Zig/blood-zig 安装与跨平台限制见 [构建文档](docs/build.md)。本机已安装 Blood `0.0.30` 与对应工具链。
+Linux 与 Windows 的构建步骤见工作流；也可以直接运行 `scripts/ci/install-blood.sh`、`scripts/ci/install-wgpu-native.sh` 等脚本在本机复现。工具链版本、下载校验值和平台限制见 [docs/build.md](docs/build.md)。
+
+## 验证
+
+- **CLI 回归**：37 项通过，覆盖 7z 0/6 级、Copy/LZMA/LZMA2/Deflate、8 种 BCJ、Delta、ZIP/TAR/XZ/gzip、官方 7-Zip 互操作、损坏归档、路径穿越和符号链接安全。
+- **Blood 原生测试**：11 项通过。
+- **GUI 操作自测**：通过 GUI 状态机实际创建 7z/ZIP/TAR/XZ/gzip、解压、CRC 测试、内容比对、新建/重命名/删除文件夹。
+- **GUI 真实窗口**：macOS 实窗确认标题栏安全区和中文菜单无重叠；Finder Services 五个动作经 `NSPerformService` 实际触发。
+- **渲染**：macOS arm64/x86-64 的离屏 Metal 渲染通过；截图位于 [docs/screenshots/](docs/screenshots/)。
+- **性能**：见[性能对比](#与官方-7-zip-的性能对比)，复现脚本为 [scripts/benchmark.py](scripts/benchmark.py)。
 
 ## 已知限制
 
-- **GUI 未实现**：拖放、复制/移动、收藏、更新既有归档、密码/加密对话框、基准测试、多窗口/标签、列宽调整/排序、Ctrl/Cmd 点击多选、窗口内右键弹出菜单。详见 [GUI 文档](docs/gui.md)。
-- **界面语言**：GUI 固定为简体中文，未提供语言切换；CLI 输出与错误信息仍为英文。
-- **7z 未实现**：加密、BCJ2、多输入复杂编码符、PPMd、RAR/CAB/ISO 等 7-Zip 支持的其它格式/编解码器；对未知项报错，不猜测解码。
-- **系统集成**：macOS 位于 Finder 的 Services/快速操作区域而非顶层菜单；Windows 为经典注册表单选动词、无 COM 扩展且 GUI 带控制台窗口；Linux 为文件管理器特定菜单，未预编译可用 Linux GUI。
-- **运行验证边界**：本机是 macOS；Windows GUI/右键脚本和 Linux 文件管理器菜单脚本未在目标系统上实际运行。Linux 预编译包仅有 CLI 与右键 helper。
-- 整包和解压结果驻留内存；7z 读取上限约 1 GiB 输入、10 万成员、约 4 GiB 解码输出。解压不恢复权限位、时间戳、属主或 xattr。
-- 没有 7z GUI 的像素级 Windows 复刻；GUI 是使用 Blood 原生控件的 7-Zip 风格实现。
+- **归档引擎**：不支持加密、BCJ2 写入/读取、PPMd、RAR、CAB、ISO、NSIS、UDF、WIM、分卷、恢复记录、归档内更新/删除；对未知编码器报错而不是猜测解码。
+- **GUI**：没有拖放、复制/移动、收藏、多窗口/标签、列宽调整/排序、Ctrl/Cmd 点击多选、窗口内右键弹出菜单；GUI 为同步执行，压缩/解压大目录时窗口会暂时无响应。
+- **语言**：GUI 固定为简体中文，没有语言切换；CLI 输出和错误信息仍为英文。
+- **平台验证**：macOS 已实窗运行；Windows GUI/CLI 已交叉编译并打包，但尚未在 Windows 实机交互验证；Linux GUI 在 GitHub Actions 的 Ubuntu 环境中编译并执行操作级自测，桌面环境差异可能导致运行问题。
+- **macOS 签名**：应用为 ad-hoc 签名，未公证；Finder 第三方动作位于 Services/快速操作而不是顶层 Finder 菜单。
+- **Windows/Linux 右键**：Windows 经典动词是单选的，Windows 11 位于“显示更多选项”；Linux 菜单按 Nautilus/Dolphin/Nemo 分别提供，未在完整 Linux 桌面会话中做过实机点击验证。
+- **安全与元数据**：解压不会恢复权限位、时间戳、属主或 xattr；归档内容整体驻留内存（7z 读取上限约 1 GiB 输入、10 万成员、约 4 GiB 解码输出）。
 
-## 目录
+## 许可证与第三方组件
+
+项目原创 Blood 代码使用 MIT 许可证，见 [LICENSE](LICENSE)。第三方组件（Blood 工具链、纯 Blood 的 xz/zip/tar/UI 包、7-Zip 参考源码与仅用于测试的官方 `7zz`）的许可证和来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 及 [bloodzip/vendor/PROVENANCE.md](bloodzip/vendor/PROVENANCE.md)。
+
+7-Zip 是 Igor Pavlov 的商标。bloodZip 是独立项目，与 7-Zip 官方没有隶属或背书关系。
+
+## 仓库结构
 
 | 路径 | 内容 |
 |---|---|
-| `bloodzip/app/` | Blood 归档引擎、CLI 与 `l --json` |
-| `bloodzip/gui/` | Blood GUI、操作自测与界面状态 |
-| `bloodzip/vendor/` | 纯 Blood 的 xz/zip/tar 与 UI 依赖源码 |
-| `integrations/macos/` | Finder Services 源码、Info.plist、安装/卸载脚本 |
-| `integrations/windows/` | PowerShell 右键安装/卸载与 helper |
-| `integrations/linux/` | Linux 右键 helper 与文件管理器安装脚本 |
-| `scripts/` | 构建、打包和验证脚本 |
-| `docs/` | GUI、右键集成、架构、兼容性、构建与截图 |
-| `dist/` | 应用包、可执行文件、归档发行包与校验和 |
-| `vendor/7zip-src/` | 7-Zip 26.07 参考源码（保留原始许可证） |
-| `vendor/7zip-bin/` | 仅用于测试的官方 7-Zip macOS 二进制 |
-
-原创 Blood 代码使用 MIT 许可证，见 [LICENSE](LICENSE)；第三方组件见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md)。
+| `bloodzip/app/` | CLI、7z 容器读写、安全解压 |
+| `bloodzip/gui/` | 中文 `pkg/ui` GUI、对话框、GUI 操作自测 |
+| `bloodzip/vendor/` | 本地 vendored 的 Blood UI 与 xz/zip/tar 源码 |
+| `integrations/` | macOS、Windows、Linux 右键集成 |
+| `scripts/` | 构建、打包、测试、性能基准与 CI 安装脚本 |
+| `docs/` | GUI、构建、兼容性、集成文档和截图 |
+| `vendor/7zip-src/` | 7-Zip 26.07 参考源码（仅作参考，不参与构建） |
+| `vendor/7zip-bin/` | 官方 7-Zip macOS `7zz`（仅作测试预言机，不随 Release 分发） |
+| `.github/workflows/release.yml` | 三平台自动构建、测试和 GitHub Release 发布 |

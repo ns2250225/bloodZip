@@ -22,7 +22,7 @@
 | TAR USTAR/PAX/GNU | Yes | Provided by pure-Blood `tar`; symlink/hardlink entries rejected by CLI |
 | XZ and raw LZMA2/LZMA1 | Yes through Blood `xz` | Whole-stream decode/encode, presets 0–9 on write |
 | gzip | Yes | Through `std.compress.gzip`; levels 0–9 |
-| 7-Zip File Manager-style GUI | Yes | macOS universal app tested; Windows GUI cross-built; Linux GUI source requires native UI libraries (no prebuilt Linux GUI) |
+| 7-Zip File Manager-style GUI | Yes | macOS universal app tested live; Windows GUI cross-built; Linux GUI built natively in GitHub Actions with wgpu-native and bundled in the release archive |
 | In-window menus, toolbar, address bar, file/archive list | Yes | Blood UI; selection, navigation, archive virtual folders |
 | GUI Add / Extract / Test / New Folder / Rename / Delete / Info / Options | Yes | Calls the verified BloodZip CLI or filesystem primitives |
 | GUI drag/drop, copy/move, favorites, tabs, Ctrl-click multi-select, in-window right-click popup | No | See [gui.md](gui.md) |
@@ -80,20 +80,19 @@ directory-only archives, corruption, CLI basename/format/output-name helpers.
 |---|---|---|---|
 | macOS 15+ arm64 | `dist/bloodzip-macos-arm64` | Native Blood + Homebrew Clang 22 | Built and exercised with the 37-check suite on this Mac |
 | macOS 15+ x86-64 | `dist/bloodzip-macos-x64` | Blood `macos-x64` target + Homebrew Clang 22 | Exercised with the 37-check suite under Rosetta 2 on this Mac |
-| Linux x86-64 (glibc 2.27+) | `dist/bloodzip-linux-x64` | Blood target `linux-x64` + blood-zig + Zig 0.17.1 | ELF structure/imports inspected; local execution requires a Linux machine or emulator |
-| Windows 10+ x86-64 | `dist/bloodzip-windows-x64.exe` | Blood target `windows-x64` + blood-zig + Zig 0.17.1 (MinGW-w64 ABI) | PE structure/imports inspected; local execution requires Windows or Wine |
+| Linux x86-64 (glibc 2.27+) | `dist/bloodzip-linux-x64`, `dist/bloodzip-gui-linux-x64` | Blood target `linux-x64`; GUI built in Actions with Clang 19 + wgpu-native v29 | The Actions `linux` job runs the CLI test suite (the Windows-fixture BCJ branch is skipped there) and the GUI operation selftest; desktop menus were not loaded in a full desktop session |
+| Windows 10+ x86-64 | `dist/bloodzip-windows-x64.exe`, `dist/bloodzip-gui-windows-x64.exe` | Blood target `windows-x64` + blood-zig + Zig 0.17.1 (MinGW-w64 ABI) | Built in Actions; PE structure checked; not run on Windows |
 | macOS universal GUI | `dist/BloodZip.app` | Blood UI + Arm64/x86-64 lipo | Offscreen Metal renders on both slices, GUI operation selftest, live window launch; ad-hoc signed |
 | macOS Finder Services | `dist/BloodZipServices.app` | Universal Objective-C helper + bundled Blood GUI/CLI | Registered and invoked through `NSPerformService` for all five actions |
-| Windows GUI package | `dist/BloodZip-windows-x64.zip` | Includes cross-built UI executable and context scripts | D3D12/DirectWrite/DComp imports inspected; not run on Windows |
-| Linux package | `dist/BloodZip-linux-x64.tar.gz` | CLI + Nautilus/Dolphin/Nemo context scripts | Helper actions exercised locally with the BloodZip CLI; menu files syntax-checked only |
+| Windows GUI package | `dist/BloodZip-windows-x64.zip` | GitHub Actions artifact with GUI, CLI and context scripts | D3D12/DirectWrite/DComp imports inspected; not run on Windows |
+| Linux package | `dist/BloodZip-linux-x64.tar.gz` | GitHub Actions artifact with GUI, CLI, bundled wgpu-native library and Nautilus/Dolphin/Nemo scripts | CLI suite and GUI selftest in the Actions job; helper actions were also exercised locally; menu files syntax-checked only |
 
-The Linux/Windows artifacts are cross-linked on this Apple silicon Mac with the
+The local Linux/Windows CLI cross artifacts are linked on this Apple silicon Mac with the
 MIT-licensed `blood-zig` adapter. The Windows executable is **not** MSVC-linked; it uses
 Zig's MinGW-w64 libraries. Blood marks Windows support experimental, and the adapter is
-not part of Blood's upstream tested pipeline. The cross artifacts should be smoke-tested
-on their target OS before production use. No Windows or Linux VM was available locally
-for runtime tests; that limitation is stated instead of treating structural inspection
-as a runtime test.
+not part of Blood's upstream tested pipeline. GitHub Actions additionally runs Linux-native
+CLI and GUI tests; it does not run the Windows executable. The Windows artifacts should be
+smoke-tested on Windows before production use.
 
 Structural results from `scripts/verify-artifacts.sh`:
 
@@ -127,10 +126,12 @@ Structural results from `scripts/verify-artifacts.sh`:
   DComp, DXGI, USER32, GDI32 and IMM32. The context-menu PowerShell scripts are included but were
   not executed on this macOS host. Windows classic verbs are single-selection and appear under
   "Show more options" on Windows 11.
-- Linux: no usable GUI binary is packaged because this cross host lacks wgpu-native/Wayland/XCB
-  development libraries; the shared POSIX context helper passed extract-here, extract-to-folder,
-  compress-to-7z and compress-to-zip tests using the BloodZip CLI. Linux file-manager menus were
-  not loaded in a desktop session.
+- Linux: the GitHub Actions job installs the Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig
+  headers and wgpu-native v29, builds the GUI and runs its operation selftest; the local macOS
+  cross-build still produces only a headless-only Linux GUI and therefore does not package it.
+  The shared POSIX context helper passed extract-here, extract-to-folder, compress-to-7z and
+  compress-to-zip tests using the BloodZip CLI. Linux file-manager menus were not loaded in a
+  desktop session.
 
 ## 7z writer details
 

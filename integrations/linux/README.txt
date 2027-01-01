@@ -46,8 +46,8 @@ Notes and limitations
   * The GUI is built and its operation-level selftest is run in GitHub Actions; the
     macOS-built artifacts also undergo live-window testing. Desktop menus differ by
     file manager and may require a re-login or file-manager restart after install.
-  * Existing output files are not overwritten by the context-menu helper unless the
-    GUI extraction dialog explicitly enables overwrite.
+  * Existing output files are never silently overwritten by the context-menu helper;
+    it runs the CLI without -y and reports refusal as an error.
   * The GUI uses one synchronous worker and supports 7z/ZIP/TAR/XZ/gzip. Archive
     update/delete inside an existing archive, encryption, RAR and ISO are not
     implemented.

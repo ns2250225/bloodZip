@@ -76,9 +76,12 @@ def tree_manifest(root: Path) -> tuple[str, int, int]:
 
 def build_corpus(root: Path) -> None:
     root.mkdir(parents=True)
-    shutil.copy2(REPO / "README.md", root / "README.md")
     (root / "docs").mkdir()
     for doc in sorted((REPO / "docs").glob("*.md")):
+        # Exclude the generated benchmark report so rewriting results cannot perturb
+        # the corpus used to produce those results.
+        if doc.name == "benchmark.md":
+            continue
         shutil.copy2(doc, root / "docs" / doc.name)
     shutil.copytree(
         REPO / "bloodzip",
@@ -268,7 +271,7 @@ def make_markdown(
         "",
         "## 测试语料与方法",
         "",
-        f"- 语料：`README.md`、`docs/*.md`、`bloodzip/` 源码，以及确定性生成的两份 2 MiB 二进制文件"
+        f"- 语料：`docs/*.md`（不含本文 `benchmark.md`）、`bloodzip/` 源码，以及确定性生成的两份 2 MiB 二进制文件"
         f"（一份不可压缩随机数据、一份 4 KiB 重复块）。共 **{corpus_files} 个文件、"
         f"{corpus_bytes:,} 字节（{mib:.2f} MiB）**。",
         f"- 语料内容清单摘要（SHA-256）：`{corpus_sha}`（排序后的相对路径、长度与内容哈希）。",
@@ -278,7 +281,7 @@ def make_markdown(
         f"{runs}** 次并取中位数；包含进程启动、归档读写和落盘时间，使用系统页缓存（热缓存），"
         "输出位于本机临时目录。",
         "- 速度按原始语料大小计算，解压速度因此包含文件系统写入时间。"
-        "`liblzma`/XZ Utils 的预设表与 bloodZip 一致：级别 6 为 LZMA2、8 MiB 字典、"
+        "bloodZip 的级别 6 预设取自 XZ Utils 的预设表：LZMA2、8 MiB 字典、"
         "BT4、nice length 64、lc=3、lp=0、pb=2。",
         "",
         "### 命令",

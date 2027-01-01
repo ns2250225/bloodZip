@@ -125,7 +125,7 @@ jobs:
           : > "$tmp/src/empty.txt"
           printf 'nested payload\n' > "$tmp/src/sub/nested.txt"
           BLOODZIP_GUI_SELFTEST=1 \
-            dist/bloodzip-gui-linux-x64 dist/bloodzip-linux-x64 "$tmp"
+            "$PWD/dist/bloodzip-gui-linux-x64" "$PWD/dist/bloodzip-linux-x64" "$tmp"
 
       - name: Try headless Vulkan rendering
         continue-on-error: true

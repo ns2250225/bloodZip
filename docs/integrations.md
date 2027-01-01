@@ -115,14 +115,17 @@ This installs the CLI and shared helper under `~/.local/share/bloodzip` and prov
   Compress to 7z/ZIP actions.
 - **Nemo** — right-click actions **Extract Here with BloodZip** and **Compress to 7z with
   BloodZip**.
-- **MIME desktop entry** — installed only if a real Linux GUI binary is present; the prebuilt
-  Linux tarball contains the CLI and GUI source is available in the workspace, but this macOS
-  cross-build environment could not link the Wayland/XCB/wgpu GUI libraries. Build the GUI
-  natively on Linux with Blood to activate this path.
+- **MIME desktop entry** — installed only if a real Linux GUI binary is present. The GitHub
+  Actions Linux artifact contains the native GUI, CLI and bundled `lib/libwgpu_native.so`;
+  `install-context.sh` copies the GUI and library into `~/.local/share/bloodzip/` and creates
+  `~/.local/share/applications/bloodzip.desktop`. The macOS local cross-build script still
+  produces a CLI-only tarball because that host lacks the Linux UI development libraries.
 
 The helper was run on macOS with the same BloodZip CLI and exercised Extract Here, Extract to
 Folder and Compress to 7z/ZIP; installed archives passed BloodZip's CRC test. The desktop menu
-files themselves were syntax-checked only, not loaded in a Linux desktop session.
+files themselves were syntax-checked only, not loaded in a Linux desktop session. The GitHub
+Actions `linux` job validates the package layout and runs `install-context.sh` under a temporary
+`HOME`.
 
 Linux desktop context menus are file-manager specific; there is no single API shared by Nautilus,
 Dolphin, Nemo, Thunar, etc. This package supplies native extensions for the three major file
