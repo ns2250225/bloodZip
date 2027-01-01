@@ -30,9 +30,9 @@ All screenshots are real offscreen Metal renders of `BloodZip.app`, generated wi
   folder/file/archive/link icons and a blue selection row.
 - **Open archives**: click a row once to select it, click the selected row again (the double-click
   gesture), press Enter/Cmd+O, or type a path into the address bar. `.7z`, `.zip`, `.tar`, `.xz`,
-  `.gz`, `.tgz`, `.txz` and `.7z.001` use the same archive engine as the CLI. Archive folders are
-  virtual folders and can be entered/left with Up. Multi-volume 7z archives are always opened from
-  their `.001` part.
+  `.gz`, `.tgz`, `.txz` and numbered 7z volumes such as `.7z.001`, `.7z.002` use the same archive
+  engine as the CLI. Archive folders are virtual folders and can be entered/left with Up.
+  Multi-volume 7z archives always start loading from their `.001` part.
 - **添加到压缩包** dialog: 7z, ZIP, TAR, XZ and GZ output, level 0–9, full output path, and a note
   showing how many items are included. For 7z, the dialog also accepts an optional AES-256 password
   and a split volume size in MiB (0 = no split; minimum 64 KiB when given to the CLI). Selected rows

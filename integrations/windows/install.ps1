@@ -49,7 +49,7 @@ $classes = 'HKCU:\Software\Classes'
 
 # Archive-only extraction verbs. SystemFileAssociations keys apply regardless of which app owns the
 # file association, and do not overwrite the user's default archive application.
-foreach ($extension in @('.7z', '.zip', '.tar', '.xz', '.gz')) {
+foreach ($extension in @('.7z', '.zip', '.tar', '.xz', '.gz', '.001')) {
     $parent = Join-Path $classes "SystemFileAssociations\$extension\shell"
     Set-BloodZipVerb -ParentKey $parent -VerbKey 'BloodZip.ExtractHere' -Label 'Extract Here with BloodZip' `
         -HelperAction 'ExtractHere' -ArgumentToken '%1'
@@ -106,7 +106,7 @@ if ($Associate) {
 
 Write-Host "BloodZip installed to $InstallDir"
 Write-Host 'Registered per-user Explorer context-menu entries:'
-Write-Host '  Extract Here / Extract to Folder (for .7z, .zip, .tar, .xz, .gz)'
+Write-Host '  Extract Here / Extract to Folder (for .7z, .zip, .tar, .xz, .gz and .7z.001/.7z.NNN split volumes)'
 Write-Host '  Compress to 7z / Compress to ZIP (file, folder, folder background; single selection)'
 Write-Host '  Add to Archive (opens the BloodZip dialog for format, 7z encryption and split volumes)'
 Write-Host '  Open with BloodZip (single selection)'

@@ -42,11 +42,29 @@ run_cli() {
   return 1
 }
 
+is_7z_volume() {
+  leaf=$(basename -- "$1")
+  case "$leaf" in
+    *.7[zZ].*) ;;
+    *) return 1 ;;
+  esac
+  digits=${leaf##*.}
+  [ "${#digits}" -ge 3 ] || return 1
+  case "$digits" in
+    *[!0-9]*) return 1 ;;
+  esac
+  stem=${leaf%."$digits"}
+  case "$stem" in
+    *.7[zZ]) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 is_archive() {
   case "$1" in
     *.7z|*.7Z|*.zip|*.ZIP|*.tar|*.TAR|*.xz|*.XZ|*.gz|*.GZ|*.tgz|*.TGZ|*.txz|*.TXZ) return 0 ;;
-    *) return 1 ;;
   esac
+  is_7z_volume "$1"
 }
 
 if [ "$#" -eq 0 ]; then
@@ -67,7 +85,12 @@ case "$action" in
       is_archive "$path" || continue
       parent=$(dirname -- "$path")
       leaf=$(basename -- "$path")
-      stem=${leaf%.*}
+      if is_7z_volume "$path"; then
+        stem=${leaf%.*}
+        stem=${stem%.*}
+      else
+        stem=${leaf%.*}
+      fi
       [ -n "$stem" ] || stem=extracted
       run_cli x "$path" -o "$parent/$stem" || exit 1
     done

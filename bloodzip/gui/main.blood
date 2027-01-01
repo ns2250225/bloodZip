@@ -158,14 +158,34 @@ priv fn ends_ci(s: str, suffix: str) -> bool {
     true
 }
 
+priv fn is_split_volume_name(name: str) -> bool {
+    if name.len() < 7u64 { return false }
+    let end = name.len()
+    let dot = end
+    let i = end
+    while i > 0u64 {
+        let b = name.byte(i - 1u64)
+        if b == 0x2eu8 { dot = i - 1u64; break }
+        i -= 1u64
+    }
+    if dot == end { return false }
+    if end - dot - 1u64 < 3u64 { return false }
+    for k in dot + 1u64..end {
+        let b = name.byte(k)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    ends_ci(name[0u64..dot], ".7z")
+}
+
 priv fn is_archive_name(name: str) -> bool {
-    ends_ci(name, ".7z") || ends_ci(name, ".7z.001") || ends_ci(name, ".zip") || ends_ci(name, ".tar") ||
+    ends_ci(name, ".7z") || is_split_volume_name(name) || ends_ci(name, ".zip") || ends_ci(name, ".tar") ||
         ends_ci(name, ".xz") || ends_ci(name, ".gz") || ends_ci(name, ".tgz") ||
         ends_ci(name, ".txz")
 }
 
 priv fn archive_kind(name: str) -> str {
-    if ends_ci(name, ".7z") || ends_ci(name, ".7z.001") { return "7-Zip 压缩包" }
+    if is_split_volume_name(name) { return "7-Zip 分卷" }
+    if ends_ci(name, ".7z") { return "7-Zip 压缩包" }
     if ends_ci(name, ".zip") { return "ZIP 压缩包" }
     if ends_ci(name, ".tar") { return "TAR 压缩包" }
     if ends_ci(name, ".xz") || ends_ci(name, ".txz") { return "XZ 压缩包" }

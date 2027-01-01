@@ -38,6 +38,9 @@ File-manager entry points:
   * GNOME Files (Nautilus): right-click > Scripts > "BloodZip - Extract Here" etc.
   * KDE Dolphin: right-click > BloodZip > Extract Here / Extract to Folder / Compress to 7z / ZIP
   * Nemo: right-click > Extract Here with BloodZip / Compress to 7z with BloodZip
+  * Split 7z volumes: right-click Extract Here / Extract to Folder on a .7z.001 file (Dolphin
+    also accepts generic binary MIME files such as later parts). BloodZip locates .001 and
+    joins the complete .7z.001, .7z.002, ... set before extracting.
   * Add to Archive (when the GUI is installed): "BloodZip - 添加到压缩包…" in Nautilus,
     BloodZip > "添加到压缩包…" in Dolphin, or "添加到压缩包… (BloodZip)" in Nemo.
     It opens the GUI Add dialog with the selected items, where the archive format,

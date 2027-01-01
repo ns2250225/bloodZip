@@ -29,6 +29,7 @@
                 <string>public.tar-archive</string>
                 <string>org.tukaani.xz-archive</string>
                 <string>org.gnu.gnu-zip-archive</string>
+                <string>public.data</string>
             </array>
         </dict>
         <dict>
@@ -44,6 +45,7 @@
                 <string>public.tar-archive</string>
                 <string>org.tukaani.xz-archive</string>
                 <string>org.gnu.gnu-zip-archive</string>
+                <string>public.data</string>
             </array>
         </dict>
         <dict>
@@ -86,6 +88,7 @@
                 <string>public.tar-archive</string>
                 <string>org.tukaani.xz-archive</string>
                 <string>org.gnu.gnu-zip-archive</string>
+                <string>public.data</string>
             </array>
         </dict>
     </array>

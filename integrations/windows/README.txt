@@ -28,7 +28,9 @@ The installer writes only under HKCU and copies the program to:
   %LOCALAPPDATA%\Programs\BloodZip
 
 Registered menu actions:
-  * Extract Here / Extract to Folder for .7z, .zip, .tar, .xz, .gz files
+  * Extract Here / Extract to Folder for .7z, .zip, .tar, .xz, .gz files, plus .001 files
+    (selecting a .7z.001 split volume shows these actions and BloodZip joins the volumes
+    from .001 automatically; later numbered parts can also be passed to the CLI/GUI)
   * Compress to 7z / Compress to ZIP for a file, a folder, or the current folder background
   * Add to Archive with BloodZip... opens the Add dialog for a file, folder, or the current
     folder, where a 7z password (AES-256), split volume size and format can be chosen

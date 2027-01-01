@@ -82,7 +82,7 @@ priv fn print_help() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("7z writing uses LZMA2 (or Copy at -mx=0), one solid folder, and plain headers.")
     std.sys.Stdio.eprintln("7z LZMA2 compression/decoding use all available cores; BLOOD_THREADS=N limits the pool.")
     std.sys.Stdio.eprintln("Encryption and multi-volume output are currently supported for 7z archives only.")
-    std.sys.Stdio.eprintln("7z volumes are named ARCHIVE.001, ARCHIVE.002, ...; open the .001 part to read the set.")
+    std.sys.Stdio.eprintln("7z volumes are named ARCHIVE.001, ARCHIVE.002, ...; open any numbered part to read the set.")
     std.sys.Stdio.eprintln("BLOODZIP_PASSWORD can supply the password instead of -p (the GUI uses this).")
     std.sys.Stdio.eprintln("Reading 7z supports plain/compressed/encrypted headers and Copy/LZMA/LZMA2/Deflate/AES folders.")
 }
@@ -249,15 +249,51 @@ priv fn normalize_format(s: str) -> str fails { CliError } {
     fail CliError.UnsupportedFormat
 }
 
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { (b.to_u32() + 32u32).to_u8() } else { b }
+}
+
+priv fn ends_ci(text: str, suffix: str) -> bool {
+    if text.len() < suffix.len() { return false }
+    let off = text.len() - suffix.len()
+    for i in 0..suffix.len() {
+        if ascii_lower(text.byte(off + i)) != ascii_lower(suffix.byte(i)) { return false }
+    }
+    true
+}
+
+/// If `path` names a numbered 7z volume (for example archive.7z.001 or archive.7z.002),
+/// return the base path (archive.7z). Other paths return None.
+priv fn split_volume_base(path: str) -> Option<str> {
+    if path.len() < 7u64 { return .None }
+    let end = path.len()
+    let dot = end
+    let i = end
+    while i > 0u64 {
+        let b = path.byte(i - 1u64)
+        if b == 0x2eu8 { dot = i - 1u64; break }
+        i -= 1u64
+    }
+    if dot == end { return .None }
+    if end - dot - 1u64 < 3u64 { return .None }
+    for k in dot + 1u64..end {
+        let b = path.byte(k)
+        if b < 48u8 || b > 57u8 { return .None }
+    }
+    let head = path[0u64..dot].clone()
+    if !ends_ci(head.clone(), ".7z") { return .None }
+    .Some(head)
+}
+
 priv fn infer_format(path: str) -> str fails { CliError } {
-    if path.ends_with(".7z.001") { return "7z" }
-    if path.ends_with(".tar.gz") || path.ends_with(".tgz") { return "gzip" }
-    if path.ends_with(".gz") { return "gzip" }
-    if path.ends_with(".tar.xz") || path.ends_with(".txz") { return "xz" }
-    if path.ends_with(".xz") { return "xz" }
-    if path.ends_with(".7z") || path.ends_with(".7zip") { return "7z" }
-    if path.ends_with(".zip") { return "zip" }
-    if path.ends_with(".tar") { return "tar" }
+    if split_volume_base(path) is .Some(_) { return "7z" }
+    if ends_ci(path, ".tar.gz") || ends_ci(path, ".tgz") { return "gzip" }
+    if ends_ci(path, ".gz") { return "gzip" }
+    if ends_ci(path, ".tar.xz") || ends_ci(path, ".txz") { return "xz" }
+    if ends_ci(path, ".xz") { return "xz" }
+    if ends_ci(path, ".7z") || ends_ci(path, ".7zip") { return "7z" }
+    if ends_ci(path, ".zip") { return "zip" }
+    if ends_ci(path, ".tar") { return "tar" }
     fail CliError.UnsupportedFormat
 }
 
@@ -321,9 +357,14 @@ priv fn volume_path(base: str, index: u64) -> str {
 }
 
 /// Read a regular archive, transparently concatenating the .7z.001, .7z.002, ... volume set.
+/// The selected part may be .7z.001 or any later numbered part; the set always starts at .001.
 priv fn read_checked(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, CliError } {
-    if path.ends_with(".7z.001") && path.len() > 7u64 {
-        let base = path[0u64..path.len() - 4u64].clone()
+    if split_volume_base(path) is .Some(base) {
+        let first = volume_path(base.clone(), 1u64)
+        if !std.sys.Fs.exists(first.clone())? {
+            std.sys.Stdio.eprintln("bloodzip: missing first volume: ${first} (selected ${path})")
+            fail CliError.ArchiveError
+        }
         let out = Vec.new<u8>()
         let i = 1u64
         while true {
@@ -338,7 +379,7 @@ priv fn read_checked(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } f
             i += 1u64
         }
         if out.is_empty() {
-            std.sys.Stdio.eprintln("bloodzip: missing first volume: $path")
+            std.sys.Stdio.eprintln("bloodzip: missing first volume: $first")
             fail CliError.ArchiveError
         }
         return out
@@ -958,4 +999,15 @@ test "format inference covers supported extensions" {
     assert infer_format("x.zip")? == "zip"
     assert infer_format("x.tar.xz")? == "xz"
     assert infer_format("x.tar.gz")? == "gzip"
+    assert infer_format("X.ZIP")? == "zip"
+    assert infer_format("x.7z.001")? == "7z"
+    assert infer_format("x.7z.002")? == "7z"
+    assert infer_format("X.7Z.001")? == "7z"
+    if split_volume_base("dir/x.7z.002") is .Some(base) {
+        assert base == "dir/x.7z"
+    } else {
+        assert false
+    }
+    if split_volume_base("x.7z.01") is .Some(_) { assert false }
+    if split_volume_base("x.zip.001") is .Some(_) { assert false }
 }

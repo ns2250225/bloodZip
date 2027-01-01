@@ -184,10 +184,11 @@ if [ ! -f "$SPLIT.001" ] || [ ! -f "$SPLIT.002" ] || [ -e "$SPLIT" ]; then
   fail "split archive did not produce .001/.002 volumes without a base archive"
 fi
 "$BIN" t "$SPLIT.001" >/dev/null
+"$BIN" t "$SPLIT.002" >/dev/null
 mkdir -p "$TMP/out-volumes"
 "$BIN" x "$SPLIT.001" -o "$TMP/out-volumes" >/dev/null
 diff -r "$IN" "$TMP/out-volumes" >/dev/null
-ok "7z split volumes round trip from the first .7z.001 part"
+ok "7z split volumes round trip and resolve .7z.001 and later numbered parts"
 expect_fail "split output refuses existing volumes without -y" "$BIN" a "$SPLIT" -mx=0 -v64k hello.txt
 "$BIN" a "$SPLIT" -mx=0 -v1m -y hello.txt >/dev/null
 if [ ! -f "$SPLIT.001" ] || [ -e "$SPLIT.002" ] || [ -e "$SPLIT" ]; then

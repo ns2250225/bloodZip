@@ -70,7 +70,7 @@ bloodZip 0.2.0 默认使用全部 8 个逻辑核心并行压缩和解码。7-Zip
 ### 命令行（`bloodzip`）
 
 - **7z 创建**：单固实块 LZMA2（`-mx=0` 为 Copy）、`-mx=0..9`、多子流 CRC32、UTF-16LE 名称、FILETIME、WinAttributes、空文件和空目录。
-- **7z 加密与分卷**：可选 AES-256-CBC 数据加密（7zAES 编码器；密码转为 UTF-16LE，使用 SHA-256 迭代 KDF，cycles=19、16 字节随机 salt/IV）；`-pPASSWORD`、`--password=PASSWORD` 或 `BLOODZIP_PASSWORD` 环境变量。`-vSIZE` 生成 `.7z.001`、`.7z.002`… 分卷；读取 `.7z.001` 时按序拼接所有卷。只加密数据流，7z header 保持明文，因此**文件名和目录名可见**。可与官方 7-Zip 双向互操作，加密与分卷可叠加。当前这些选项仅支持 7z。
+- **7z 加密与分卷**：可选 AES-256-CBC 数据加密（7zAES 编码器；密码转为 UTF-16LE，使用 SHA-256 迭代 KDF，cycles=19、16 字节随机 salt/IV）；`-pPASSWORD`、`--password=PASSWORD` 或 `BLOODZIP_PASSWORD` 环境变量。`-vSIZE` 生成 `.7z.001`、`.7z.002`… 分卷；读取 `.7z.001` 或任何编号卷（如 `.7z.002`）时会自动定位并从 `.001` 开始按序拼接所有卷。只加密数据流，7z header 保持明文，因此**文件名和目录名可见**。可与官方 7-Zip 双向互操作，加密与分卷可叠加。当前这些选项仅支持 7z。
 - **7z 读取**：明文头、压缩头以及官方 `-mhe=on` 生成的加密头；Copy、LZMA1、LZMA2、Deflate、Delta、8 种简单 BCJ（x86、ARM、ARMThumb、ARM64、PPC、IA64、SPARC、RISC-V）和 AES-256 解码；校验所有已定义 CRC。本软件写入的 header 始终是明文，不创建加密头。
 - **多线程**：7z LZMA2 压缩/解码默认使用全部可用 CPU 核心；`BLOOD_THREADS=N` 可限制任务池宽度。归档仍是单个 7z 文件夹/固实流，兼容官方 7-Zip 读取。
 - **其他格式**：纯 Blood 的 ZIP（含 ZIP64）、TAR（USTAR/PAX/GNU）和 XZ；gzip 使用 Blood 标准库。支持创建、列表、测试和解压。
@@ -169,6 +169,9 @@ bloodzip t secret.7z -p'你的密码'
 BLOODZIP_PASSWORD='你的密码' bloodzip x secret.7z -o restored/
 bloodzip x backup.7z.001 -o restored/
 
+# 选择任意编号卷也会自动从 .001 开始拼接
+bloodzip t backup.7z.002
+
 # 其他格式
 bloodzip a site.zip site/ -mx=6
 bloodzip a logs.tar logs/
@@ -179,6 +182,8 @@ bloodzip a disk.img.gz disk.img
 `-y` 会允许覆盖已有输出；不传时默认拒绝覆盖。更多选项运行 `bloodzip --help`。GUI 中对应操作使用“添加”“解压”“测试压缩包”等中文菜单和对话框。
 
 右键菜单的“添加到压缩包…”入口会打开 GUI 的添加对话框并预选传入的项目，可在其中设置压缩包名、格式、7z 密码和分卷大小。由于还没有掩码密码输入控件，GUI 的密码框以明文显示，请注意周围环境。
+
+**分卷自动识别解压**：选中 `.7z.001` 分卷（macOS 与命令行也支持 `.7z.002` 等后续编号卷）后，右键的 **Extract Here / Extract to Folder（解压到当前文件夹/同名文件夹）**会交给 BloodZip 自动识别并从第一卷拼接解压，无需手动改名或先合并。macOS Finder Services 通过 `public.data` 接收 `.7z.NNN` 文件并由 `IsArchive` 识别；Windows 为 `.001` 注册解压动词，PowerShell helper 同时修正以分卷名为目标文件夹名的推导；Linux 的 Nautilus/Dolphin/Nemo helper 也识别 `.7z.NNN` 分卷。Linux 的 Nemo 菜单按 `.001` 扩展名匹配，Dolphin 额外匹配 `application/octet-stream`。
 
 ## 右键菜单集成
 

@@ -87,7 +87,7 @@ cat > "$kde/bloodzip-extract.desktop" <<EOF
 [Desktop Entry]
 Type=Service
 ServiceTypes=KonqPopupMenu/Plugin
-MimeType=application/x-7z-compressed;application/zip;application/x-tar;application/x-xz;application/gzip;application/x-compressed-tar;
+MimeType=application/x-7z-compressed;application/zip;application/x-tar;application/x-xz;application/gzip;application/x-compressed-tar;application/octet-stream;
 Actions=ExtractHere;ExtractToFolder;
 X-KDE-Priority=TopLevel
 X-KDE-Submenu=BloodZip
@@ -145,7 +145,7 @@ Comment=Extract selected archives into their current folders
 Exec="$helper" extract-here %F
 Icon-Name=archive-extract
 Selection=any
-Extensions=7z;zip;tar;xz;gz;tgz;txz;
+Extensions=7z;zip;tar;xz;gz;tgz;txz;001;
 EOF
   cat > "$nemo/bloodzip-compress.nemo_action" <<EOF
 [Nemo Action]

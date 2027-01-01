@@ -14,7 +14,7 @@ function Remove-RegTree {
     }
 }
 
-foreach ($extension in @('.7z', '.zip', '.tar', '.xz', '.gz')) {
+foreach ($extension in @('.7z', '.zip', '.tar', '.xz', '.gz', '.001')) {
     Remove-RegTree (Join-Path $classes "SystemFileAssociations\$extension\shell\BloodZip.ExtractHere")
     Remove-RegTree (Join-Path $classes "SystemFileAssociations\$extension\shell\BloodZip.ExtractToFolder")
     Remove-RegTree (Join-Path $classes "SystemFileAssociations\$extension\shell\BloodZip.Open")

@@ -36,7 +36,29 @@ static NSArray<NSURL *> *SelectedURLs(NSPasteboard *pasteboard) {
     return out;
 }
 
+static BOOL IsNumbered7zVolume(NSURL *url) {
+    NSString *leaf = url.lastPathComponent.lowercaseString;
+    NSRange marker = [leaf rangeOfString:@".7z." options:NSBackwardsSearch];
+    if (marker.location == NSNotFound) return NO;
+    NSString *digits = [leaf substringFromIndex:NSMaxRange(marker)];
+    if (digits.length < 3) return NO;
+    NSCharacterSet *nonDigits = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
+    return [digits rangeOfCharacterFromSet:nonDigits].location == NSNotFound;
+}
+
+static NSString *ArchiveStem(NSURL *url) {
+    if (IsNumbered7zVolume(url)) {
+        NSString *lower = url.lastPathComponent.lowercaseString;
+        NSRange marker = [lower rangeOfString:@".7z." options:NSBackwardsSearch];
+        if (marker.location != NSNotFound) {
+            return [url.lastPathComponent substringToIndex:marker.location];
+        }
+    }
+    return url.lastPathComponent.stringByDeletingPathExtension;
+}
+
 static BOOL IsArchive(NSURL *url) {
+    if (IsNumbered7zVolume(url)) return YES;
     NSString *ext = url.pathExtension.lowercaseString;
     return [@[@"7z", @"zip", @"tar", @"xz", @"gz", @"tgz", @"txz"] containsObject:ext];
 }
@@ -121,7 +143,7 @@ static void RunCLI(NSArray<NSString *> *arguments) {
     for (NSURL *url in urls) {
         if (!IsArchive(url)) continue;
         NSString *parent = url.URLByDeletingLastPathComponent.path;
-        NSString *stem = url.lastPathComponent.stringByDeletingPathExtension;
+        NSString *stem = ArchiveStem(url);
         if (stem.length == 0) stem = @"extracted";
         NSString *destination = [parent stringByAppendingPathComponent:stem];
         RunCLI(@[@"x", url.path, @"-o", destination]);

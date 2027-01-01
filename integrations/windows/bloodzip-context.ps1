@@ -41,7 +41,11 @@ try {
         $output = & $cli x $Path -o $parent 2>&1 | Out-String
         if ($LASTEXITCODE -ne 0) { throw $output.Trim() }
     } elseif ($Action -eq 'ExtractToFolder') {
-        $base = [IO.Path]::GetFileNameWithoutExtension($item.Name)
+        if ($item.Name -match '(?i)\.7z\.\d{3,}$') {
+            $base = $item.Name -replace '(?i)\.7z\.\d{3,}$', ''
+        } else {
+            $base = [IO.Path]::GetFileNameWithoutExtension($item.Name)
+        }
         if ([string]::IsNullOrWhiteSpace($base)) { $base = 'extracted' }
         $destination = Join-Path $parent $base
         $output = & $cli x $Path -o $destination 2>&1 | Out-String

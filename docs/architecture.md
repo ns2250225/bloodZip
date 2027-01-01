@@ -81,8 +81,9 @@ slightly larger than the same input compressed with one thread (or by 7-Zip).
 The CLI's `-vSIZE` option splits the completed archive byte stream into `name.7z.001`,
 `name.7z.002`, ... and does not write the un-split base file. Each part is written with
 `write_atomic`; overwriting with `-y` removes older numbered parts for that base name. The `.001`
-reader concatenates consecutive parts in memory before the 7z parser runs. Only 7z output can be
-encrypted or split.
+reader concatenates consecutive parts in memory before the 7z parser runs. Passing any later
+`.7z.NNN` part as the archive path resolves to the same base and starts at `.001`. Only 7z output
+can be encrypted or split.
 
 ## 7z read path
 
@@ -124,6 +125,9 @@ checks but corrupts the following compressed/Copy stream is reported as `WrongPa
 - `-pPASSWORD`, `--password=PASSWORD` and the `BLOODZIP_PASSWORD` environment variable feed the
   password to create/list/test/extract. `-vSIZE` (suffixes k/m/g, minimum 64 KiB) requests split
   7z output. Non-7z formats reject both options.
+- Archive format inference and the GUI's archive-name check recognise any numbered `.7z.NNN`
+  part. File-manager helpers pass the selected volume path to the same CLI, which resolves the
+  first part; it is never necessary to rename or manually concatenate the volumes.
 - `l`, `t`, and `x`/`e` normalize every backend into decoded entries plus CRC metadata.
   `t` therefore performs full decompression and integrity verification; `l` does too,
   which is slower than a metadata-only listing but gives one strict validation path.
