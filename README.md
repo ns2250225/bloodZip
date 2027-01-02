@@ -12,6 +12,7 @@
 
 ## 目录
 
+- [与 Ziplyn 的多线程性能对比](#与-ziplyn-的多线程性能对比)
 - [与官方 7-Zip 的性能对比](#与官方-7-zip-的性能对比)
 - [功能概览](#功能概览)
 - [下载与安装](#下载与安装)
@@ -21,6 +22,44 @@
 - [验证](#验证)
 - [已知限制](#已知限制)
 - [许可证与第三方组件](#许可证与第三方组件)
+
+## 与 Ziplyn 的多线程性能对比
+
+测试日期 **2027-01-02**。对照程序是 [Ziplyn 1.1.2](https://github.com/Astral-Yang/ziplyn/releases/tag/v1.1.2) 的官方 macOS arm64 CLI 包（可执行文件名为 `ziplark`，基于 Rust 的 Ziplark 引擎；官方 SHA-256 清单校验通过）。本节只比较两者在 **8 线程**下创建、校验和解压 7z/ZIP 的耗时与产物大小，不比较 GUI、格式覆盖范围、压缩算法种类或其他功能。
+
+**测试环境**
+
+| 项目 | 值 |
+|---|---|
+| 机器 | Mac14,3，Apple M2，8 逻辑核心，8 GiB 内存 |
+| 系统 | macOS 26.1 |
+| BloodZip | 0.6.0（Blood 0.0.30），arm64 CLI |
+| Ziplyn | 1.1.2，随附 `ziplark` CLI（arm64） |
+| 线程 | BloodZip `BLOOD_THREADS=8`；Ziplyn ZIP/解压 worker 使用 `ZIPLYN_THREADS=8`，其 7z LZMA2 压缩按可用核心数（8）多线程运行 |
+
+**语料与方法**：沿用 [scripts/benchmark.py](scripts/benchmark.py) 的语料构造：`docs/*.md`（不含基准报告）、`bloodzip/` 源码，以及确定性生成的两个 2 MiB 二进制文件（不可压缩随机数据和 4 KiB 重复块）。共 **305 个文件、12.00 MiB（12,578,471 字节）**。7z 与 ZIP 都使用级别 6（BloodZip `-mx=6`，Ziplyn `--level default`）；两个工具各自创建归档、各自执行完整性校验并各自解压，每次解压后的文件清单 SHA-256 都与原始语料一致。先预热 1 次，再分两批各计时 **5 次**（共 10 个样本）取中位数；系统页缓存为热缓存，使用临时目录，时间包含进程启动与归档读写。命令如下（ZIP 只需把扩展名替换为 `.zip`）：
+
+```sh
+BLOOD_THREADS=8 bloodzip a out.7z corpus -mx=6 -y
+BLOOD_THREADS=8 bloodzip t out.7z
+BLOOD_THREADS=8 bloodzip x out.7z -o extract -y
+ZIPLYN_THREADS=8 ziplark create out.7z corpus --level default
+ZIPLYN_THREADS=8 ziplark test out.7z
+ZIPLYN_THREADS=8 ziplark extract out.7z -o extract --overwrite
+```
+
+| 格式 | 工具 | 压缩中位数 | 压缩速度 | 归档大小 | 压缩后 / 原始 | 解码校验 `t` | 解压落盘 `x` |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 7z | **BloodZip 0.6.0** | **0.4196 s** | **28.59 MiB/s** | 3.58 MiB | 29.88% | **0.0280 s** | 0.0947 s |
+| 7z | Ziplyn 1.1.2（`ziplark`） | 2.1566 s | 5.56 MiB/s | **3.43 MiB** | **28.58%** | 0.0636 s | **0.0787 s** |
+| ZIP | **BloodZip 0.6.0** | **0.0330 s** | **363.5 MiB/s** | 4.10 MiB | 34.16% | **0.0067 s** | 0.0678 s |
+| ZIP | Ziplyn 1.1.2（`ziplark`） | 0.0553 s | 216.9 MiB/s | 4.10 MiB | 34.18% | 0.0075 s | **0.0333 s** |
+
+**结果解读**
+
+- 7z：BloodZip 的压缩中位数是 Ziplyn 的 **19.5%**（约 **5.1 倍**速度），解码校验约 **2.3 倍**快，归档约大 **4.6%**；解压落盘 Ziplyn 约快 **20%**。
+- ZIP：BloodZip 的压缩中位数是 Ziplyn 的 **59.7%**（约 **1.7 倍**速度），解码校验约快 **11%**，归档大小基本持平（相差约 0.04%）；解压落盘 Ziplyn 约快 **2.0 倍**。
+- 这只是一次单机实测：同一台 Apple M2、同一份约 12 MiB 语料、各自默认多线程压缩设置和 8 线程，不是稳定基准或全场景结论。ZIP 的压缩/校验耗时只有几十毫秒，进程启动与文件系统开销占比很高；Ziplyn 的格式覆盖、GUI 与功能数量不在本表比较范围内。
 
 ## 与官方 7-Zip 的性能对比
 
@@ -270,7 +309,7 @@ Linux 与 Windows 的构建步骤见工作流；也可以直接运行 `scripts/c
 - **GUI 操作自测**：通过 GUI 状态机实际创建 7z/ZIP/TAR/XZ/gzip、所有格式的 `.001` 分卷、加密分卷 7z 和加密头 7z，验证异步创建/测试/解压的进度与完成提示、分卷打开/测试、7z 密码打开流程、错误密码拒绝、解压、CRC 测试、内容比对、列排序、Cmd/Ctrl 多选、Shift 范围选择、右键菜单、双击打开、新建/重命名/删除文件夹。
 - **GUI 真实窗口**：macOS 实窗确认标题栏安全区和中文菜单无重叠；通过可访问性接口实际点击验证了列排序、Cmd 多选、Shift 范围、右键菜单、双击打开文件夹和异步解压完成提示；Finder Services 六个动作经 `NSPerformService` 实际触发。
 - **渲染**：macOS arm64/x86-64 的离屏 Metal 渲染通过；GitHub Actions 的 Linux job 也用 wgpu-native Vulkan 和 Mesa lavapipe 通过了主界面离屏渲染（2240×1440 PNG）。macOS 截图位于 [docs/screenshots/](docs/screenshots/)。
-- **性能**：见[性能对比](#与官方-7-zip-的性能对比)，复现脚本为 [scripts/benchmark.py](scripts/benchmark.py)，原始数据为 [docs/benchmark.json](docs/benchmark.json)。
+- **性能**：BloodZip 0.6.0 与 Ziplyn 1.1.2 的 8 线程 7z/ZIP 对比见[与 Ziplyn 的多线程性能对比](#与-ziplyn-的多线程性能对比)。0.2.0 与官方 7-Zip 的历史 7z 对比、复现脚本和原始数据见 [docs/benchmark.md](docs/benchmark.md)、[scripts/benchmark.py](scripts/benchmark.py) 和 [docs/benchmark.json](docs/benchmark.json)。
 
 ## 已知限制
 
